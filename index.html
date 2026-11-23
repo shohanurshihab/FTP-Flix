@@ -323,7 +323,8 @@ async function crawl() {
   if (S.indexing) return;
   const EX = /^(games?|software|apps?|ebooks?|music|mp3|ps[2-5]|xbox|pc[ -]?games|tutorials?|courses?|wallpapers?)$/i;
   const items = [], seen = new Set(), q = S.sources.map(s => ({ url: s.url, d: 0 }));
-  let active = 0, pages = 0;
+  const SEASON = /^(season|series|s)[\s._-]*\d+|^specials?$|^complete/i, SKIP = /^(sample|samples|extras?|featurettes?|subs?|subtitles?)$/i;
+  let active = 0, pages = 0, fail = 0; const failed = [];
   const add = e => { if (!seen.has(e.url)) { seen.add(e.url); items.push(toMovie(e)); } };
   async function worker() {
     for (;;) {
@@ -333,23 +334,29 @@ async function crawl() {
       try {
         const list = await listDir(n.url, false);
         pages++; S.indexing = 'Scanning... ' + pages + ' folders, ' + items.length + ' titles'; updIdx();
+        if (pages % 150 === 0) idb.set('index', items.slice());
+        // a folder without a year in its name is still a title when it holds seasons or video files directly
+        const nm = n.ent && n.ent.name, vids = list.filter(e => !e.isDir && Names.isVideo(e.name)).length;
+        const hasTitleKids = list.some(e => e.isDir && Names.looksLikeTitle(e.name));
+        if (nm && !seen.has(n.url) && !SKIP.test(nm) && !SEASON.test(nm) && !/^(19|20)\d\d$/.test(nm) && !EX.test(nm) && !hasTitleKids &&
+            (list.some(e => e.isDir && SEASON.test(e.name)) || (vids >= 1 && (Names.isTvPath(n.url) || vids <= 3)))) { add(n.ent); continue; }
         for (const e of list) {
           if (Names.hidden(e.name)) continue;
           if (e.isDir) {
             if (EX.test(e.name)) continue;
             if (Names.looksLikeTitle(e.name)) add(e);
-            else if (n.d < 6) q.push({ url: e.url, d: n.d + 1 });
+            else if (n.d < 6) q.push({ url: e.url, d: n.d + 1, ent: e });
           } else if (Names.isVideo(e.name) && Names.looksLikeTitle(e.name)) add(e);
         }
-      } catch {} finally { active--; }
+      } catch { fail++; if (failed.length < 8) failed.push(n.url); } finally { active--; }
     }
   }
   S.indexing = 'Scanning...'; updIdx();
   await Promise.all(Array.from({ length: 6 }, worker));
   items.sort((a, b) => b.m - a.m);
   S.items = items; S.indexing = null;
-  await idb.set('index', items); updIdx();
-  toast('Index ready: ' + items.length + ' titles');
+  await idb.set('index', items); LS.set('lastscan', { n: items.length, fail, failed }); updIdx();
+  toast('Index ready: ' + items.length + ' titles' + (fail ? ', ' + fail + ' folders failed (see Settings)' : ''));
   if (view.v === 'home' || view.v === 'search') render();
 }
 
@@ -525,6 +532,7 @@ function Settings(app) {
     el('div', { class: 'set' }, el('label', {}, el('input', { type: 'checkbox', checked: S.autoNext, onchange: e => { S.autoNext = e.target.checked; save('autoNext'); } }), ' Play next episode automatically'),
       el('label', {}, el('input', { type: 'checkbox', checked: S.subsOn, onchange: e => { S.subsOn = e.target.checked; save('subsOn'); } }), ' Subtitles on by default')),
     el('div', { class: 'set' }, el('b', {}, 'Search index: ' + S.items.length + ' titles'), el('br'),
+      (() => { const l = LS.get('lastscan', null); return l ? el('div', { class: 'mu', style: 'margin:6px 0' }, 'Last scan: ' + l.n + ' titles, ' + l.fail + ' folders failed' + (l.failed && l.failed.length ? '. e.g. ' + l.failed.slice(0, 3).map(dec).join(' , ') : '')) : ''; })(),
       el('button', { class: 'pri', onclick: crawl }, 'Rebuild search index'), ' ',
       el('button', { onclick: () => { cache.clear(); S.meta = {}; save('meta'); toast('Caches cleared'); } }, 'Clear caches'), ' ',
       el('button', { onclick: () => { if (confirm('Clear watch history and progress?')) { S.recent = {}; S.prog = {}; S.done = {}; ['recent', 'prog', 'done'].forEach(save); render(); } } }, 'Clear history')));
