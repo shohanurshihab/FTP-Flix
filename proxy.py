@@ -36,12 +36,10 @@ class H(BaseHTTPRequestHandler):
             # make the app use this server as its CORS proxy by default
             html = html.replace("proxy: LS.get('proxy', '')", "proxy: LS.get('proxy', '/?url={url}')")
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
-        if q.path.startswith("/lib/"):
-            fp = os.path.normpath(os.path.join(HERE, q.path.lstrip("/")))
-            if not fp.startswith(os.path.join(HERE, "lib")) or not os.path.isfile(fp):
-                return self._send(404, b"not found")
-            ctype = {".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html; charset=utf-8"}.get(os.path.splitext(fp)[1], "application/octet-stream")
-            return self._send(200, open(fp, "rb").read(), ctype)
+        name = os.path.basename(q.path)
+        if name and name not in ("proxy.py", "index.html") and os.path.splitext(name)[1] in (".wasm", ".js", ".mjs", ".html", ".txt") and os.path.isfile(os.path.join(HERE, name)):
+            ctype = {".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html; charset=utf-8"}.get(os.path.splitext(name)[1], "text/plain")
+            return self._send(200, open(os.path.join(HERE, name), "rb").read(), ctype)
         target = urllib.parse.parse_qs(q.query).get("url", [""])[0]
         if not target.startswith(("http://", "https://")):
             return self._send(400, b"use /?url=https://...")

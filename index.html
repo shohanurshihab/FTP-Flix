@@ -828,7 +828,7 @@ const Player = (() => {
   // the compatibility player runs inside a hidden same-origin frame: removing the frame frees its workers and wasm memory
   let FR = null;
   async function makeAV() {
-    FR = el('iframe', { src: './lib/compat.html', style: 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#000;pointer-events:none', tabindex: '-1' });
+    FR = el('iframe', { src: './compat.html', style: 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#000;pointer-events:none', tabindex: '-1' });
     NV.before(FR);
     await new Promise((res, rej) => { FR.onload = res; FR.onerror = () => rej(new Error('compat page missing')); setTimeout(() => rej(new Error('compat page timeout')), 15000); });
     await FR.contentWindow.ready;
