@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>compat</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}avbridge-video{display:block;width:100%;height:100%}</style>
+<script>
+// use the parent page's patched fetch (adds a Content-Range header that some CORS extensions hide)
+try { if (parent !== window && parent.fetch) window.fetch = (...a) => parent.fetch(...a); } catch (e) {}
+window.ready = import('./dist/element-browser.js');
+</script>

@@ -36,16 +36,37 @@ class H(BaseHTTPRequestHandler):
             # make the app use this server as its CORS proxy by default
             html = html.replace("proxy: LS.get('proxy', '')", "proxy: LS.get('proxy', '/?url={url}')")
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if q.path.startswith("/lib/"):
+            fp = os.path.normpath(os.path.join(HERE, q.path.lstrip("/")))
+            if not fp.startswith(os.path.join(HERE, "lib")) or not os.path.isfile(fp):
+                return self._send(404, b"not found")
+            ctype = {".wasm": "application/wasm", ".js": "text/javascript", ".mjs": "text/javascript", ".html": "text/html; charset=utf-8"}.get(os.path.splitext(fp)[1], "application/octet-stream")
+            return self._send(200, open(fp, "rb").read(), ctype)
         target = urllib.parse.parse_qs(q.query).get("url", [""])[0]
         if not target.startswith(("http://", "https://")):
             return self._send(400, b"use /?url=https://...")
         try:
-            req = urllib.request.Request(target, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                body = r.read()
-                self._send(r.status, body, r.headers.get("Content-Type", "application/octet-stream"))
+            hdrs = {"User-Agent": UA}
+            if self.headers.get("Range"):
+                hdrs["Range"] = self.headers["Range"]
+            with urllib.request.urlopen(urllib.request.Request(target, headers=hdrs), timeout=30) as r:
+                self.send_response(r.status)
+                for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                    if r.headers.get(k):
+                        self.send_header(k, r.headers[k])
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Expose-Headers", "*")
+                self.end_headers()
+                if self.command != "HEAD":
+                    while True:
+                        chunk = r.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
         except urllib.error.HTTPError as e:
             self._send(e.code, e.read() or str(e).encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
         except Exception as e:
             self._send(502, ("proxy error: %s" % e).encode())
 

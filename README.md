@@ -24,7 +24,26 @@ Then use `https://YOUR-WORKER.workers.dev/?url={url}` as the proxy. A proxy outs
 Video files play directly and never need the proxy. MKV/HEVC/AC3 may not play in a browser; use "VLC link".
 
 ## Run on your PC (works when servers only allow your local ISP, and gives phones a link)
-1. Download `index.html` and `proxy.py` into one folder.
+1. Download `index.html`, `proxy.py` and the `lib` folder into one folder (or clone the repo).
 2. Run `python proxy.py` (Python 3, nothing to install; on Windows try `py proxy.py`).
 3. PC: open http://localhost:8787. Phone on the same Wi-Fi: open the `http://<PC-IP>:8787` address it prints.
 The proxy is set automatically; no extension needed.
+
+## Player engines
+- **Normal**: the browser's own player (fast). Used first for MP4/WebM/M4V/MOV.
+- **Compatible** ([avbridge](https://github.com/keishi/avbridge), MIT, in `lib/`): plays MKV, AVI, WMV, FLV, TS, HEVC, AC3/E-AC3/DTS and more, with audio-track switching (English is picked by default). It starts first for MKV/AVI/etc. and automatically takes over when the normal player fails or plays silently. Change it in Player > Tools > Engine.
+- It reads the video with range requests, so the server must allow cross-origin access (your CORS extension, or the local `proxy.py`). If everything fails use **Tools > Open in app** (VLC, Infuse, MX Player, .m3u playlist or copy link).
+
+## Updated Cloudflare Worker (supports video Range requests)
+```js
+export default { async fetch(req) {
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': '*' };
+  if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+  const u = new URL(req.url).searchParams.get('url');
+  if (!u) return new Response('CORS proxy ready. Use ?url=https://...', { headers: cors });
+  const h = { 'User-Agent': 'Mozilla/5.0' }; const rg = req.headers.get('Range'); if (rg) h.Range = rg;
+  const r = await fetch(u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: h });
+  const out = new Headers(r.headers); for (const k in cors) out.set(k, cors[k]);
+  return new Response(r.body, { status: r.status, headers: out });
+} }
+```
