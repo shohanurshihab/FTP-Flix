@@ -305,7 +305,7 @@ function libMissing(url) { // something the index points to is gone: offer one r
   if (_asked || S.indexing || !S.items.length || !S.sources.some(s => url.startsWith(s.url))) return;
   if (LS.get('missDay', '') === today()) return;
   _asked = true;
-  const done = go => { LS.set('missDay', today()); _asked = false; bar.remove(); if (go) crawl(); };
+  const done = go => { LS.set('missDay', today()); _asked = false; bar.remove(); if (go) crawl(true); };
   const bar = el('div', { class: 'toast lib' }, 'Something was moved or removed on a server.', el('button', { class: 'pri', onclick: () => done(true) }, 'Re-index now'), el('button', { onclick: () => done(false) }, 'Not now'));
   document.body.append(bar);
 }
@@ -366,11 +366,34 @@ function subsFor(f, v) {
 
 /* ---------- search index ---------- */
 async function loadIndex() { S.items = (await idb.get('index')) || []; updIdx(); }
+/* shared index: GitHub crawls the servers it can reach once a day and publishes index.json next to this page */
+const nrm = u => u.replace(/\/+$/, '').toLowerCase();
+const SHARED_MAX_AGE = 36 * 36e5;
+const sharedCovered = () => { const b = LS.get('sharedBuilt', 0); return !b || Date.now() - b > SHARED_MAX_AGE ? [] : LS.get('sharedSrv', []).map(nrm); };
+async function loadShared() {
+  try {
+    const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 8000);
+    const r = await fetch('index.json?h=' + Math.floor(Date.now() / 36e5), { signal: ac.signal }); clearTimeout(tm);
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!j || j.v !== 1 || !Array.isArray(j.items) || !Array.isArray(j.servers)) return;
+    const cov = j.servers.filter(sv => S.sources.some(s => nrm(s.url) === nrm(sv.url))).map(sv => sv.url);
+    const same = j.built === LS.get('sharedBuilt', 0) && JSON.stringify(cov) === JSON.stringify(LS.get('sharedSrv', []));
+    LS.set('sharedSrv', cov); LS.set('sharedBuilt', j.built);
+    if (!cov.length || same) return;
+    const inCov = it => cov.some(c => it.u.startsWith(c));
+    S.items = S.items.filter(it => !inCov(it)).concat(j.items.filter(inCov)).sort((a, b) => b.m - a.m);
+    await idb.set('index', S.items); updIdx();
+  } catch {}
+}
 function updIdx() { const e = $('#idxst'); if (e) e.textContent = S.indexing ? S.indexing : S.items.length + ' titles indexed'; }
-async function crawl() {
+async function crawl(force) { // force (also a button click): scan every server; otherwise skip servers the shared GitHub index covers
   if (S.indexing) return;
+  const cov = force ? [] : sharedCovered(), srcs = S.sources.filter(s => !cov.includes(nrm(s.url)));
+  if (!srcs.length) { LS.set('lastscanAt', Date.now()); return; }
+  const mine = it => srcs.some(s => it.u.startsWith(s.url)), keep = S.items.filter(it => !mine(it)), old = S.items.length - keep.length;
   const EX = /^(games?|software|apps?|ebooks?|music|mp3|ps[2-5]|xbox|pc[ -]?games|tutorials?|courses?|wallpapers?)$/i;
-  const items = [], seen = new Set(), q = S.sources.map(s => ({ url: s.url, d: 0 }));
+  const items = [], seen = new Set(), q = srcs.map(s => ({ url: s.url, d: 0 }));
   const SEASON = /^(season|series|s)[\s._-]*\d+|^specials?$|^complete/i, SKIP = /^(sample|samples|extras?|featurettes?|subs?|subtitles?)$/i;
   let active = 0, pages = 0, fail = 0; const failed = [];
   const add = e => { if (!seen.has(e.url)) { seen.add(e.url); items.push(toMovie(e)); } };
@@ -382,7 +405,7 @@ async function crawl() {
       try {
         const list = await listDir(n.url, false);
         pages++; S.indexing = 'Scanning... ' + pages + ' folders, ' + items.length + ' titles'; updIdx();
-        if (pages % 150 === 0) idb.set('index', items.slice());
+        if (pages % 150 === 0) idb.set('index', keep.concat(items));
         // a folder without a year in its name is still a title when it holds seasons or video files directly
         const nm = n.ent && n.ent.name, vids = list.filter(e => !e.isDir && Names.isVideo(e.name)).length;
         const hasTitleKids = list.some(e => e.isDir && Names.looksLikeTitle(e.name));
@@ -403,10 +426,10 @@ async function crawl() {
   await Promise.all(Array.from({ length: 6 }, worker));
   items.sort((a, b) => b.m - a.m);
   S.indexing = null; LS.set('lastscanAt', Date.now()); cache.clear();
-  if (!items.length || (fail && items.length < S.items.length * 0.5)) { LS.set('lastscan', { n: items.length, fail, failed }); updIdx(); await idb.set('index', S.items); return toast('Scan looked incomplete (' + fail + ' folders failed): kept the previous index'); }
-  S.items = items;
-  await idb.set('index', items); LS.set('lastscan', { n: items.length, fail, failed }); updIdx();
-  toast('Index ready: ' + items.length + ' titles' + (fail ? ', ' + fail + ' folders failed (see Settings)' : ''));
+  if (!items.length || (fail && items.length < old * 0.5)) { LS.set('lastscan', { n: items.length, fail, failed }); updIdx(); await idb.set('index', S.items); return toast('Scan looked incomplete (' + fail + ' folders failed): kept the previous index'); }
+  S.items = keep.concat(items).sort((a, b) => b.m - a.m);
+  await idb.set('index', S.items); LS.set('lastscan', { n: items.length, fail, failed }); updIdx();
+  toast('Index ready: ' + S.items.length + ' titles' + (fail ? ', ' + fail + ' folders failed (see Settings)' : ''));
   if (view.v === 'home' || view.v === 'search') render();
 }
 
@@ -524,7 +547,7 @@ function Home(app) {
         el('div', { class: 'btns' }, el('button', { class: 'pri', onclick: () => go('detail', { m: hm }) }, rec[0] ? 'Continue' : 'Open'), el('button', { onclick: surprise }, 'Surprise me'))));
     app.append(hero);
     getMeta(hm).then(x => { if (!x) return; if (x.b) hero.style.backgroundImage = 'url(' + IMG + 'w1280' + x.b + ')'; const o = $('#hov'); if (o) o.textContent = (x.o || '').slice(0, 220); });
-  } else app.append(el('div', { class: 'btns' }, el('button', { class: 'pri', onclick: crawl }, 'Scan servers')));
+  } else app.append(el('div', { class: 'btns' }, el('button', { class: 'pri', onclick: () => crawl(true) }, 'Scan servers')));
   const prog = m => { const r = S.recent[m.u]; const p = r && S.prog[r.ep]; return p && p.d ? { prog: p.t / p.d } : null; };
   const uniq = uniqAll();
   const series = uniq.filter(m => m.tv && !isAnime(m)).slice(0, 30);
@@ -592,7 +615,8 @@ function Settings(app) {
       el('label', {}, el('input', { type: 'checkbox', checked: S.subsOn, onchange: e => { S.subsOn = e.target.checked; save('subsOn'); } }), ' Subtitles on by default')),
     el('div', { class: 'set' }, el('b', {}, 'Search index: ' + S.items.length + ' titles'), el('br'),
       (() => { const l = LS.get('lastscan', null); return l ? el('div', { class: 'mu', style: 'margin:6px 0' }, 'Last scan: ' + l.n + ' titles, ' + l.fail + ' folders failed' + (l.failed && l.failed.length ? '. e.g. ' + l.failed.slice(0, 3).map(dec).join(' , ') : '')) : ''; })(),
-      el('button', { class: 'pri', onclick: crawl }, 'Rebuild search index'), ' ',
+      (() => { const b = LS.get('sharedBuilt', 0), c = LS.get('sharedSrv', []); return b ? el('div', { class: 'mu', style: 'margin:6px 0' }, 'Shared index from GitHub: ' + new Date(b).toLocaleString() + (c.length ? ', covers ' + c.map(host).join(', ') : '') + (sharedCovered().length ? '' : ' (out of date, this device scans by itself)')) : ''; })(),
+      el('button', { class: 'pri', onclick: () => crawl(true) }, 'Rebuild search index'), ' ',
       el('button', { onclick: () => { cache.clear(); S.meta = {}; save('meta'); toast('Caches cleared'); } }, 'Clear caches'), ' ',
       el('button', { onclick: () => { if (confirm('Clear watch history and progress?')) { S.recent = {}; S.prog = {}; S.done = {}; ['recent', 'prog', 'done'].forEach(save); render(); } } }, 'Clear history')));
 }
@@ -1031,7 +1055,7 @@ const Player = (() => {
 
 /* ---------- start ---------- */
 (async () => {
-  await loadIndex(); try { history.replaceState({ view }, ''); } catch {} render();
+  await loadIndex(); await loadShared(); try { history.replaceState({ view }, ''); } catch {} render();
   idb.keys().then(ks => ks.filter(k => typeof k === 'string' && k.startsWith('dir:')).forEach(async k => { const p = await idb.get(k); if (!p || Date.now() - p.t > 864e5) idb.del(k); })); // drop old folder cache
   if (!S.items.length && S.sources.length) crawl();
   const DAY = 864e5, maybeReindex = () => { if (S.autoIndex && !S.indexing && S.sources.length && S.items.length && !Player.isOpen() && Date.now() - LS.get('lastscanAt', 0) > DAY) crawl(); };
