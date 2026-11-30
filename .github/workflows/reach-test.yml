@@ -1,0 +1,14 @@
+name: reach-test
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - name: media.ctgfun.com
+        run: curl -sS -o /dev/null -m 20 -w "%{http_code}\n" https://media.ctgfun.com/
+      - name: ctghall.com
+        if: always()
+        run: curl -sS -o /dev/null -m 20 -w "%{http_code}\n" https://ctghall.com/Data/
+      - name: fs.plus.net.bd
+        if: always()
+        run: curl -sS -o /dev/null -m 20 -w "%{http_code}\n" https://fs.plus.net.bd/
