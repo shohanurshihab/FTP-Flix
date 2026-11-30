@@ -21,7 +21,7 @@ const srv = http.createServer((q, s) => { // tiny static server so the app runs 
   const items = [], covered = [];
   for (const sv of servers) {
     const ctx = await browser.newContext();
-    await ctx.addInitScript(() => { try { localStorage.setItem('sources', '[]'); } catch (e) {} }); // no first-run auto scan of the default servers
+    await ctx.addInitScript(() => { try { localStorage.setItem('sources', '[]'); } catch (e) {} const f = window.fetch; window.fetch = (u, o = {}) => { if (o.signal) return f(u, o); const ac = new AbortController(); setTimeout(() => ac.abort(), 25000); return f(u, { ...o, signal: ac.signal }); }; }); // no first-run auto scan of the default servers
     const page = await ctx.newPage();
     page.setDefaultTimeout(0);
     await page.route(/workers\.dev/, r => r.abort()); // never fall back to the Cloudflare proxy: it would hide failures and use its quota
