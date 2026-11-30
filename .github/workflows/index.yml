@@ -16,7 +16,7 @@ concurrency:
 jobs:
   index:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,6 +28,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Crawl the servers
         run: node tools/crawl.js
+        env:
+          CRAWL_MAX_MIN: 5   # a server that is not fully indexed in 5 minutes is skipped; devices scan it themselves
       - name: Commit and redeploy if the index changed
         run: |
           if [ -n "$(git status --porcelain index.json)" ]; then
