@@ -91,6 +91,7 @@ h2{margin:26px 0 10px;font-size:18px}
 #pl.locked .top,#pl.locked .bot{display:none}
 #pl.locked .lk.vis{display:block}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#000d;padding:10px 18px;border-radius:99px;z-index:200}
+.toast.lib{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;border-radius:14px;max-width:92vw;width:max-content;background:#111827f2;border:1px solid #2a3140;z-index:300}
 @media(max-width:700px){
 #nav{padding:8px 10px;overflow-x:auto;gap:2px}#nav .logo{margin-right:6px;font-size:15px}#nav button{padding:8px 9px;white-space:nowrap}#idxst{display:none}
 #app{padding:0 12px 50px}h2{font-size:16px;margin:18px 0 8px}
@@ -178,6 +179,8 @@ const idb = (() => {
   return {
     async get(k) { try { const d = await open(); return await new Promise(r => { const q = d.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => r(q.result); q.onerror = () => r(undefined); }); } catch { return undefined; } },
     async set(k, v) { try { const d = await open(); await new Promise(r => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => r(); t.onerror = () => r(); }); } catch {} },
+    async keys() { try { const d = await open(); return await new Promise(r => { const q = d.transaction('kv').objectStore('kv').getAllKeys(); q.onsuccess = () => r(q.result || []); q.onerror = () => r([]); }); } catch { return []; } },
+    async del(k) { try { const d = await open(); await new Promise(r => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').delete(k); t.oncomplete = () => r(); t.onerror = () => r(); }); } catch {} },
   };
 })();
 function toast(t) { const e = el('div', { class: 'toast' }, t); document.body.append(e); setTimeout(() => e.remove(), 2500); }
@@ -294,11 +297,31 @@ function parseSize(line) {
   const n = parseFloat(m[1]); if (isNaN(n)) return 0;
   return Math.round(n * ({ K: 1024, M: 1048576, G: 1073741824 }[m[2].toUpperCase()] || 1));
 }
+/* folder listings you open are kept on the device for an hour; the index crawl bypasses this (store=false) */
+const DIR_TTL = 36e5;
+const today = () => new Date().toDateString();
+let _asked = false;
+function libMissing(url) { // something the index points to is gone: offer one re-index per day
+  if (_asked || S.indexing || !S.items.length || !S.sources.some(s => url.startsWith(s.url))) return;
+  if (LS.get('missDay', '') === today()) return;
+  _asked = true;
+  const done = go => { LS.set('missDay', today()); _asked = false; bar.remove(); if (go) crawl(); };
+  const bar = el('div', { class: 'toast lib' }, 'Something was moved or removed on a server.', el('button', { class: 'pri', onclick: () => done(true) }, 'Re-index now'), el('button', { onclick: () => done(false) }, 'Not now'));
+  document.body.append(bar);
+}
+async function gone(url) { // HEAD request: true only when the server says the file is missing
+  for (const u of [url, proxyUrl() && proxyUrl().replace('{url}', encodeURIComponent(url))]) {
+    if (!u) continue;
+    try { const r = await fetch(u, { method: 'HEAD' }); return r.status === 404 || r.status === 410; } catch {}
+  }
+  return false;
+}
 async function listDir(url, store = true) {
   if (!url.endsWith('/')) url += '/';
-  if (cache.has(url)) return cache.get(url);
+  if (store && cache.has(url)) return cache.get(url);
+  if (store) { const p = await idb.get('dir:' + url); if (p && Date.now() - p.t < DIR_TTL) { cache.set(url, p.l); return p.l; } }
   const r = await xfetch(url);
-  if (!r.ok) throw new Error('HTTP ' + r.status);
+  if (!r.ok) { if (store && (r.status === 404 || r.status === 410)) libMissing(url); throw new Error('HTTP ' + r.status); }
   const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
   const dBase = dec(url), out = [];
   for (const a of doc.querySelectorAll('a[href]')) {
@@ -318,7 +341,7 @@ async function listDir(url, store = true) {
     if (dm) { const t = Date.parse(dm[1] + ' ' + dm[2]); if (!isNaN(t)) modified = t; }
     out.push({ name, url: abs, isDir, size: isDir ? 0 : parseSize(tail), modified });
   }
-  if (store) cache.set(url, out);
+  if (store) { cache.set(url, out); idb.set('dir:' + url, { t: Date.now(), l: out }); }
   return out;
 }
 async function folder(url) {
@@ -379,7 +402,7 @@ async function crawl() {
   S.indexing = 'Scanning...'; updIdx();
   await Promise.all(Array.from({ length: 6 }, worker));
   items.sort((a, b) => b.m - a.m);
-  S.indexing = null; LS.set('lastscanAt', Date.now());
+  S.indexing = null; LS.set('lastscanAt', Date.now()); cache.clear();
   if (!items.length || (fail && items.length < S.items.length * 0.5)) { LS.set('lastscan', { n: items.length, fail, failed }); updIdx(); await idb.set('index', S.items); return toast('Scan looked incomplete (' + fail + ' folders failed): kept the previous index'); }
   S.items = items;
   await idb.set('index', items); LS.set('lastscan', { n: items.length, fail, failed }); updIdx();
@@ -871,6 +894,7 @@ const Player = (() => {
   }
   function showFail(why) {
     try { V.pause(); } catch {}
+    try { const u = cur().url; gone(u).then(g => { if (g) libMissing(u); }); } catch {}
     const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url) }, 'Open in VLC / other app'), b2 = el('button', { onclick: switchServer }, 'Try another server');
     msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b, ' ', b2)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
@@ -1008,6 +1032,7 @@ const Player = (() => {
 /* ---------- start ---------- */
 (async () => {
   await loadIndex(); try { history.replaceState({ view }, ''); } catch {} render();
+  idb.keys().then(ks => ks.filter(k => typeof k === 'string' && k.startsWith('dir:')).forEach(async k => { const p = await idb.get(k); if (!p || Date.now() - p.t > 864e5) idb.del(k); })); // drop old folder cache
   if (!S.items.length && S.sources.length) crawl();
   const DAY = 864e5, maybeReindex = () => { if (S.autoIndex && !S.indexing && S.sources.length && S.items.length && !Player.isOpen() && Date.now() - LS.get('lastscanAt', 0) > DAY) crawl(); };
   maybeReindex(); setInterval(maybeReindex, 36e5);
