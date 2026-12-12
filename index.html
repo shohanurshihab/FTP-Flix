@@ -286,13 +286,16 @@ function toMovie(e) { const p = Names.parse(e.name, e.isDir); return { t: p.t, y
 /* ---------- fetch with optional CORS-proxy fallback ---------- */
 // an https page may not load http:// servers (mixed content): those go through the proxy, which is https
 const mixed = u => location.protocol === 'https:' && /^http:/i.test(u);
-const playable = u => mixed(u) && proxyUrl() ? proxyUrl().replace('{url}', encodeURIComponent(u)) : u;
+const directHosts = new Set(); // http servers that answered directly (browser set to allow insecure content for this site)
+const playable = u => mixed(u) && !directHosts.has(new URL(u).host) && proxyUrl() ? proxyUrl().replace('{url}', encodeURIComponent(u)) : u;
 async function xfetch(url) {
-  if (mixed(url) && proxyUrl()) return fetch(proxyUrl().replace('{url}', encodeURIComponent(url)));
-  try { return await fetch(url); }
+  try { const r = await fetch(url); if (mixed(url)) directHosts.add(new URL(url).host); return r; }
   catch (e) {
     if (!proxyUrl()) throw new Error('blocked by CORS or unreachable - set a CORS proxy in Settings');
-    return fetch(proxyUrl().replace('{url}', encodeURIComponent(url)));
+    const r = await fetch(proxyUrl().replace('{url}', encodeURIComponent(url))).catch(() => null);
+    if (r && (r.ok || !/^http:\/\/(\d+\.){3}\d+/.test(url))) return r;
+    if (mixed(url)) throw new Error('http server blocked: in Chrome click the lock icon > Site settings > Insecure content > Allow, then reload');
+    if (r) return r; throw e;
   }
 }
 /* ---------- directory listing ---------- */
@@ -653,7 +656,7 @@ function Settings(app) {
     el('div', { class: 'set' }, el('b', {}, 'Servers'),
       S.sources.map((s, i) => el('div', { class: 'ep' }, el('div', { class: 'n' }, s.name + ' — ' + s.url), el('button', { onclick: () => { S.sources.splice(i, 1); save('sources'); render(); } }, 'Remove'))),
       nm, ' ', ur, ' ', el('button', { onclick: () => { let u = ur.value.trim(); if (u && !/^[a-z]+:\/\//i.test(u)) u = 'http://' + u; if (!nm.value.trim() || !/^https?:\/\/[^/\s]+/i.test(u)) return toast('Enter a name and a server address'); S.sources.push({ name: nm.value.trim(), url: u.replace(/\/?$/, '/') }); save('sources'); render(); } }, 'Add'),
-      el('div', { class: 'mu', style: 'margin-top:6px' }, 'Plain http:// servers work too. On this https site they are read and played through the CORS proxy (Range support needed for seeking); the "Open in app" option always uses the direct link.')),
+      el('div', { class: 'mu', style: 'margin-top:6px' }, 'Plain http:// servers work too. On this https site the browser blocks them. Fix for IP addresses and local servers: in Chrome click the lock icon > Site settings > Insecure content > Allow, then reload (the site also needs your CORS extension). Servers with a domain name also work through the CORS proxy.')),
     el('div', { class: 'set' }, el('label', {}, el('input', { type: 'checkbox', checked: S.autoNext, onchange: e => { S.autoNext = e.target.checked; save('autoNext'); } }), ' Play next episode automatically'),
       el('label', {}, el('input', { type: 'checkbox', checked: S.autoIndex, onchange: e => { S.autoIndex = e.target.checked; save('autoIndex'); } }), ' Refresh the search index automatically once a day (while the site is open)'),
       el('label', {}, el('input', { type: 'checkbox', checked: S.proxyVideo, onchange: e => { S.proxyVideo = e.target.checked; save('proxyVideo'); } }), ' Let compatibility mode stream video through the CORS proxy when direct access is blocked (needs a proxy that supports Range requests)'),
