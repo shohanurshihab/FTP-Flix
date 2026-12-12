@@ -284,7 +284,11 @@ const alternates = m => [m, ...(altMap().get(keyOf(m)) || []).filter(x => x.u !=
 function toMovie(e) { const p = Names.parse(e.name, e.isDir); return { t: p.t, y: p.y, u: e.url, f: e.isDir, r: e.name, i: p.i, tv: Names.isTvPath(e.url), m: e.modified || 0 }; }
 
 /* ---------- fetch with optional CORS-proxy fallback ---------- */
+// an https page may not load http:// servers (mixed content): those go through the proxy, which is https
+const mixed = u => location.protocol === 'https:' && /^http:/i.test(u);
+const playable = u => mixed(u) && proxyUrl() ? proxyUrl().replace('{url}', encodeURIComponent(u)) : u;
 async function xfetch(url) {
+  if (mixed(url) && proxyUrl()) return fetch(proxyUrl().replace('{url}', encodeURIComponent(url)));
   try { return await fetch(url); }
   catch (e) {
     if (!proxyUrl()) throw new Error('blocked by CORS or unreachable - set a CORS proxy in Settings');
@@ -473,6 +477,38 @@ function getMeta(m) {
   });
 }
 
+/* ---------- per-server pages: everything indexed on one server, with its own search ---------- */
+const inSrc = (m, s) => m.u.startsWith(s.url);
+function Servers(app) {
+  const s = S.sources.find(x => x.url === view.sid);
+  if (!s) {
+    if (!S.sources.length) return app.append(el('p', { class: 'mu' }, 'No servers yet. Add one in Settings.'));
+    const cnt = new Map(S.sources.map(x => [x.url, [0, 0]]));
+    for (const m of S.items) { const x = S.sources.find(z => inSrc(m, z)); if (x) cnt.get(x.url)[m.tv ? 1 : 0]++; }
+    return app.append(el('h2', {}, 'Servers'), el('div', { class: 'grid' }, S.sources.map(x => { const [mv, tv] = cnt.get(x.url);
+      return el('div', { class: 'ep', tabindex: 0, onclick: () => go('srv', { sid: x.url }), onkeydown: e => e.key === 'Enter' && go('srv', { sid: x.url }) },
+        el('div', { class: 'n' }, x.name), el('div', { class: 'mu' }, mv + ' movies · ' + tv + ' shows'), el('div', { class: 'mu', style: 'font-size:12px;word-break:break-all' }, dec(x.url))); })));
+  }
+  const all = S.items.filter(m => inSrc(m, s));
+  let kind = view.kind || 'all', shown = 120;
+  const out = el('div'), inp = el('input', { placeholder: 'Search ' + s.name + '...', style: 'width:100%;max-width:520px;margin:14px 0' });
+  const tabs = el('div', { class: 'btns' });
+  const run = () => {
+    const q = Names.norm(inp.value);
+    let l = all.filter(m => kind === 'all' || (kind === 'tv') === !!m.tv);
+    if (q) l = l.filter(m => nameKey(m).includes(q));
+    const more = l.length > shown;
+    out.replaceChildren(el('h2', {}, (q ? l.length + ' results' : l.length + ' titles') + ' on ' + s.name), Grid(l.slice(0, shown)),
+      !l.length ? el('p', { class: 'mu' }, all.length ? 'No match.' : S.indexing ? 'Still indexing...' : 'Nothing indexed from this server yet. Rebuild the index in Settings.') : '',
+      more ? el('div', { class: 'btns', style: 'margin-top:14px' }, el('button', { onclick: () => { shown += 120; run(); } }, 'Show more (' + (l.length - shown) + ' left)')) : '');
+  };
+  const drawTabs = () => tabs.replaceChildren(...[['all', 'All'], ['movie', 'Movies'], ['tv', 'Shows']].map(([k, t]) => el('button', { class: kind === k ? 'pri' : '', onclick: () => { kind = view.kind = k; shown = 120; drawTabs(); run(); sync(); } }, t)));
+  let t; inp.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { shown = 120; run(); }, 150); view.q = inp.value; });
+  inp.value = view.q || '';
+  app.append(el('div', { class: 'crumbs' }, el('a', { onclick: () => go('srv', {}, true) }, 'Servers'), ' / ' + s.name, ' ', el('a', { onclick: () => go('lib', { url: s.url, path: [{ n: s.name, u: s.url }] }) }, '(browse folders)')), inp, tabs, out);
+  drawTabs(); run();
+}
+
 /* ---------- views ---------- */
 let view = { v: 'home' };
 function go(v, a = {}, replace) {
@@ -495,11 +531,11 @@ const io = new IntersectionObserver(es => {
 function render() {
   io.disconnect();
   const nav = $('#nav'); nav.replaceChildren(el('span', { class: 'logo' }, 'FTP-FLIX'));
-  for (const [v, t] of [['home', 'Home'], ['search', 'Search'], ['list', 'My List'], ['lib', 'Library'], ['set', 'Settings']])
+  for (const [v, t] of [['home', 'Home'], ['search', 'Search'], ['list', 'My List'], ['lib', 'Library'], ['srv', 'Servers'], ['set', 'Settings']])
     nav.append(el('button', { class: view.v === v || (v === 'lib' && view.v === 'detail' && false) ? 'on' : '', onclick: () => go(v, {}) }, t));
   nav.append(el('span', { id: 'idxst' }, S.indexing || S.items.length + ' titles indexed'));
   const app = $('#app'); app.replaceChildren();
-  ({ home: Home, search: Search, list: MyList, lib: Library, detail: Detail, set: Settings }[view.v])(app);
+  ({ home: Home, search: Search, list: MyList, lib: Library, srv: Servers, detail: Detail, set: Settings }[view.v])(app);
 }
 function Card(m, extra) {
   const po = el('div', { class: 'po' }, m.t);
@@ -607,7 +643,7 @@ async function Library(app) {
 function Settings(app) {
   const key = el('input', { type: 'text', value: '', placeholder: 'Built-in key active. Paste a new TMDB key to replace it' });
   const pxy = el('input', { type: 'text', value: '', placeholder: 'Built-in proxy active. Paste a new URL to replace it', style: 'width:100%;max-width:520px' });
-  const nm = el('input', { placeholder: 'Name' }), ur = el('input', { placeholder: 'https://server/path/', style: 'width:320px' });
+  const nm = el('input', { placeholder: 'Name' }), ur = el('input', { placeholder: 'http(s)://server/path/', style: 'width:320px' });
   app.append(el('h2', {}, 'Settings'),
     el('div', { class: 'set' }, el('b', {}, 'TMDB key (posters, cast, trailers)'), el('br'), key, ' ', el('button', { onclick: () => { if (!key.value.trim()) return toast('Empty: still using the built-in key'); S.tmdb = key.value.trim(); save('tmdb'); S.meta = {}; save('meta'); key.value = ''; toast('New key saved'); } }, 'Save')),
     el('div', { class: 'set' }, el('b', {}, 'CORS proxy (for phones / browsers without a CORS extension)'), el('br'),
@@ -616,7 +652,8 @@ function Settings(app) {
       el('button', { onclick: () => { S.proxy = ''; save('proxy'); toast('Back to built-in proxy'); } }, 'Reset to built-in')),
     el('div', { class: 'set' }, el('b', {}, 'Servers'),
       S.sources.map((s, i) => el('div', { class: 'ep' }, el('div', { class: 'n' }, s.name + ' — ' + s.url), el('button', { onclick: () => { S.sources.splice(i, 1); save('sources'); render(); } }, 'Remove'))),
-      nm, ' ', ur, ' ', el('button', { onclick: () => { if (!nm.value || !/^https?:\/\//.test(ur.value)) return toast('Enter a name and full URL'); S.sources.push({ name: nm.value.trim(), url: ur.value.trim().replace(/\/?$/, '/') }); save('sources'); render(); } }, 'Add')),
+      nm, ' ', ur, ' ', el('button', { onclick: () => { let u = ur.value.trim(); if (u && !/^[a-z]+:\/\//i.test(u)) u = 'http://' + u; if (!nm.value.trim() || !/^https?:\/\/[^/\s]+/i.test(u)) return toast('Enter a name and a server address'); S.sources.push({ name: nm.value.trim(), url: u.replace(/\/?$/, '/') }); save('sources'); render(); } }, 'Add'),
+      el('div', { class: 'mu', style: 'margin-top:6px' }, 'Plain http:// servers work too. On this https site they are read and played through the CORS proxy (Range support needed for seeking); the "Open in app" option always uses the direct link.')),
     el('div', { class: 'set' }, el('label', {}, el('input', { type: 'checkbox', checked: S.autoNext, onchange: e => { S.autoNext = e.target.checked; save('autoNext'); } }), ' Play next episode automatically'),
       el('label', {}, el('input', { type: 'checkbox', checked: S.autoIndex, onchange: e => { S.autoIndex = e.target.checked; save('autoIndex'); } }), ' Refresh the search index automatically once a day (while the site is open)'),
       el('label', {}, el('input', { type: 'checkbox', checked: S.proxyVideo, onchange: e => { S.proxyVideo = e.target.checked; save('proxyVideo'); } }), ' Let compatibility mode stream video through the CORS proxy when direct access is blocked (needs a proxy that supports Range requests)'),
@@ -927,7 +964,7 @@ const Player = (() => {
     V.volume = +vol.value / 100; V.playbackRate = +spd.value; applyFit();
     V.addEventListener('loadedmetadata', () => { if (at > 1) { V.currentTime = at; if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
     V.addEventListener(isAV() ? 'ready' : 'loadedmetadata', () => { hideMsg(); refreshAudio(); setSubs(); }, { once: true });
-    V.src = url; swapping = false;
+    V.src = playable(url); swapping = false;
     try { await V.play(); } catch {}
   }
   function fail(why) {

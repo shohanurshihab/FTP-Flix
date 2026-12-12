@@ -4,6 +4,8 @@ A single-file (`index.html`) Netflix-style browser for nginx / h5ai / Apache dir
 Live site (after enabling GitHub Pages): https://shohanurshihab.github.io/FTP-Flix/
 
 - Search all servers, merged duplicates with a server picker, continue watching, My List, mark watched, surprise me
+- Servers tab (next to Library): every server with its own indexed titles, search, Movies/Shows filter
+- Plain http:// servers: added by address (scheme optional), read and played through the CORS proxy on the https site
 - Subtitles: only the ones that belong to the playing file or episode (same name or SxE number); reads Subs / Subtitles / English / Eng Subs folders, including per-episode folders inside them
 - Audio tracks: picks English, otherwise the first track (fixed an off-by-one in the bundled compat engine that chose the wrong track and made the last one unreachable)
 - Open in VLC on PC downloads a small .m3u playlist (Windows has no vlc:// handler); Copy link works too
