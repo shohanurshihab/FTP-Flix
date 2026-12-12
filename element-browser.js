@@ -33416,7 +33416,9 @@ async function startHybridDecoder(opts) {
   const [fmt_ctx, streams] = await libav.ff_init_demuxer_file(opts.filename);
   const videoStream = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
   const firstAudioTrackId = opts.context.audioTracks[0]?.id;
-  let audioStream = (firstAudioTrackId != null ? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === firstAudioTrackId) : void 0) ?? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO) ?? null;
+  const __audStreams = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
+  const __streamFor = (id) => { const k = opts.context.audioTracks.findIndex((t) => t.id === id); return (k >= 0 && k < __audStreams.length ? __audStreams[k] : __audStreams.find((s) => s.index === id)) || null; };
+  let audioStream = (firstAudioTrackId != null ? __streamFor(firstAudioTrackId) : void 0) ?? __audStreams[0] ?? null;
   if (!videoStream && !audioStream) {
     throw new Error("hybrid decoder: file has no decodable streams");
   }
@@ -33734,10 +33736,8 @@ async function startHybridDecoder(opts) {
       }
     },
     async setAudioTrack(trackId, timeSec) {
-      if (audioStream && audioStream.index === trackId) return;
-      const newStream = streams.find(
-        (s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === trackId
-      );
+      const newStream = __streamFor(trackId);
+      if (audioStream && newStream && audioStream.index === newStream.index) return;
       if (!newStream) {
         console.warn("[avbridge] hybrid: setAudioTrack \u2014 no stream with id", trackId);
         return;
@@ -34098,7 +34098,9 @@ async function startDecoder(opts) {
   const [fmt_ctx, streams] = await libav.ff_init_demuxer_file(opts.filename);
   const videoStream = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
   const firstAudioTrackId = opts.context.audioTracks[0]?.id;
-  let audioStream = (firstAudioTrackId != null ? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === firstAudioTrackId) : void 0) ?? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO) ?? null;
+  const __audStreams = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
+  const __streamFor = (id) => { const k = opts.context.audioTracks.findIndex((t) => t.id === id); return (k >= 0 && k < __audStreams.length ? __audStreams[k] : __audStreams.find((s) => s.index === id)) || null; };
+  let audioStream = (firstAudioTrackId != null ? __streamFor(firstAudioTrackId) : void 0) ?? __audStreams[0] ?? null;
   if (!videoStream && !audioStream) {
     throw new Error("fallback decoder: file has no decodable streams");
   }
@@ -34592,10 +34594,8 @@ async function startDecoder(opts) {
       }
     },
     async setAudioTrack(trackId, timeSec) {
-      if (audioStream && audioStream.index === trackId) return;
-      const newStream = streams.find(
-        (s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === trackId
-      );
+      const newStream = __streamFor(trackId);
+      if (audioStream && newStream && audioStream.index === newStream.index) return;
       if (!newStream) {
         console.warn("[avbridge] fallback: setAudioTrack \u2014 no stream with id", trackId);
         return;

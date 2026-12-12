@@ -246,7 +246,7 @@ const Names = {
   isSub(n) { return this.SUBS.has(this.ext(n)) || ['ass', 'ssa'].includes(this.ext(n)); },
   base: n => n.includes('.') ? n.slice(0, n.lastIndexOf('.')) : n,
   hidden: n => n.startsWith('_') || n.startsWith('.'),
-  subDir: n => ['subs', 'sub', 'subtitles', 'subtitle'].includes(n.toLowerCase()),
+  subDir: n => SUBDIR_RE.test(n.trim()),
   isTvPath(u) { u = u.toLowerCase(); return /\/(tv-series|tv%20series|tv-shows|tv%20shows|series)\//.test(u); },
   norm: s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''),
   natKey: s => s.toLowerCase().replace(/\d+/g, d => d.padStart(8, '0')),
@@ -347,23 +347,41 @@ async function listDir(url, store = true) {
   if (store) { cache.set(url, out); idb.set('dir:' + url, { t: Date.now(), l: out }); }
   return out;
 }
+const SUBDIR_RE = /^(subs?|subtitles?|captions?|srt|cc|(english|eng)([\s._-]*(subs?|subtitles?))?|(subs?|subtitles?)[\s._-]*(eng|english))$/i;
 async function folder(url) {
   const all = await listDir(url);
   const videos = all.filter(e => !e.isDir && Names.isVideo(e.name)).sort((a, b) => Names.natKey(a.name) < Names.natKey(b.name) ? -1 : 1);
-  let subs = all.filter(e => !e.isDir && Names.isSub(e.name));
-  for (const d of all.filter(e => e.isDir && Names.subDir(e.name))) {
-    try { subs = subs.concat((await listDir(d.url)).filter(e => !e.isDir && Names.isSub(e.name))); } catch {}
+  const subs = all.filter(e => !e.isDir && Names.isSub(e.name));
+  const nested = [];
+  // every sub folder is read at the same time; folders inside them (Subs/<episode>/2_English.srt) are read later, only for the video being played
+  const lists = await Promise.all(all.filter(e => e.isDir && Names.subDir(e.name)).map(d => listDir(d.url).then(l => ({ d, l })).catch(() => null)));
+  for (const r of lists) if (r) for (const e of r.l) {
+    if (!e.isDir && Names.isSub(e.name)) subs.push({ ...e, group: r.d.name });
+    else if (e.isDir && !Names.hidden(e.name)) nested.push(e);
   }
-  const dirs = all.filter(e => e.isDir && !Names.hidden(e.name) && !Names.subDir(e.name));
-  return { videos, subs, dirs };
+  const dirs = all.filter(e => e.isDir && !Names.hidden(e.name) && !/^(subs?|subtitles?)$/i.test(e.name));
+  return { videos, subs, dirs, nested };
 }
-function subsFor(f, v) {
-  const b = Names.base(v.name).toLowerCase(), ek = epKey(v.name), hasEp = /s\d{1,2}e\d{1,3}|\d{1,2}x\d{2,3}/i.test(v.name);
-  const isMatch = x => x.name.toLowerCase().startsWith(b) || (hasEp && epKey(x.name) === ek);
-  const matched = f.subs.filter(isMatch);
-  const pool = f.subs;
-  const out = pool.slice().sort((x, c) => ((isMatch(x) ? 0 : 2) + (/eng/i.test(x.name) ? 0 : 1)) - ((isMatch(c) ? 0 : 2) + (/eng/i.test(c.name) ? 0 : 1))).slice(0, 12);
-  out.matched = matched.length > 0 || f.videos.length === 1;
+const epOf = n => { const m = n.match(/s(\d{1,2})e(\d{1,3})/i) || n.match(/(?<![0-9])(\d{1,2})x(\d{2,3})(?![0-9])/i); return m ? (+m[1]) + 'x' + (+m[2]) : null; };
+const subCache = new Map();
+// only subtitles that belong to this video: same file name, same episode number, or (for a single movie) everything in the folder
+async function subsFor(f, v) {
+  const key = v.url; if (subCache.has(key)) return subCache.get(key);
+  const b = Names.base(v.name).toLowerCase(), nb = Names.norm(b), ek = epOf(v.name), single = f.videos.length === 1;
+  const m = n => { const l = n.toLowerCase(); if (l.startsWith(b)) return true; if (nb.length > 8 && Names.norm(n).includes(nb)) return true; return !!ek && epOf(n) === ek; };
+  let pool = f.subs;
+  const nd = (f.nested || []).filter(d => single || m(d.name)).slice(0, 8);
+  if (nd.length) pool = pool.concat((await Promise.all(nd.map(d => listDir(d.url).then(l => l.filter(e => !e.isDir && Names.isSub(e.name)).map(e => ({ ...e, group: d.name }))).catch(() => [])))).flat());
+  const mine = x => m(x.name) || (x.group && m(x.group));
+  let out = pool.filter(mine);
+  if (!out.length) {
+    if (single) out = pool.filter(x => !ek || !epOf(x.name) || epOf(x.name) === ek);            // one video in the folder: its subs have any name
+    else if (!ek && !pool.some(x => f.videos.some(vv => { const l = x.name.toLowerCase(), bb = Names.base(vv.name).toLowerCase(); return l.startsWith(bb); }))) out = pool; // generic names (English.srt) for a multi-file movie
+  }
+  const rank = x => (/eng/i.test(x.name + ' ' + (x.group || '')) ? 0 : 1);
+  out = out.slice().sort((x, c) => rank(x) - rank(c) || (Names.natKey(x.name) < Names.natKey(c.name) ? -1 : 1)).slice(0, 20);
+  out.matched = out.length > 0;
+  subCache.set(key, out);
   return out;
 }
 
@@ -745,12 +763,28 @@ function openExternal(url) {
   const opts = [];
   if (ios) opts.push(['VLC', 'vlc-x-callback://x-callback-url/stream?url=' + enc], ['Infuse', 'infuse://x-callback-url/play?url=' + enc], ['nPlayer', 'nplayer-' + url]);
   else if (android) opts.push(['VLC', intent('org.videolan.vlc')], ['MX Player', intent('com.mxtech.videoplayer.ad')], ['Any video app', intent('')]);
-  else opts.push(['VLC (vlc:// link)', 'vlc://' + url]);
-  const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'Open in another app'));
+  const nm = (() => { try { return decodeURIComponent(url.split('?')[0].split('/').pop()); } catch { return 'video'; } })();
+  const m3u = () => { // a playlist file opens in VLC through the file association: works on Windows, where vlc:// links do nothing
+    const base = Names.base(nm).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 80) || 'video';
+    const a = el('a', { href: URL.createObjectURL(new Blob(['#EXTM3U\n#EXTINF:-1,' + nm + '\n' + url + '\n'], { type: 'audio/x-mpegurl' })), download: base + '.m3u' });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Open the downloaded ' + base.slice(0, 30) + '.m3u file with VLC');
+  };
+  const desktop = !ios && !android;
+  if (!desktop) {
+    const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'Open in another app'));
+    const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
+    for (const [n, u] of opts) box.append(el('div', { class: 'opt', onclick: () => { m.remove(); location.href = u; } }, el('b', {}, n), el('span', { class: 'mu' }, 'Open')));
+    box.append(el('div', { class: 'opt', onclick: () => { m3u(); m.remove(); } }, el('b', {}, 'Download playlist (.m3u)'), el('span', { class: 'mu' }, 'opens in VLC')),
+      el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC choose Open Network Stream'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'paste into any player')),
+      el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
+    return;
+  }
+  const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'Open in VLC'));
   const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
-  for (const [n, u] of opts) box.append(el('div', { class: 'opt', onclick: () => { m.remove(); location.href = u; } }, el('b', {}, n), el('span', { class: 'mu' }, 'Open')));
-  box.append(el('div', { class: 'opt', onclick: () => { const b = new Blob(['#EXTM3U\n' + url + '\n'], { type: 'audio/x-mpegurl' }); const a = el('a', { href: URL.createObjectURL(b), download: 'play.m3u' }); document.body.append(a); a.click(); a.remove(); m.remove(); } }, el('b', {}, 'Download playlist (.m3u)'), el('span', { class: 'mu' }, 'opens in VLC')),
-    el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC choose Open Network Stream'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'paste into any player')),
+  box.append(el('div', { class: 'opt', onclick: () => { m3u(); m.remove(); } }, el('b', {}, 'Play in VLC'), el('span', { class: 'mu' }, 'downloads a small .m3u file, open it')),
+    el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC press Ctrl+N and paste'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'VLC: Ctrl+N, paste')),
+    el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'vlc://' + url; } }, el('b', {}, 'vlc:// link'), el('span', { class: 'mu' }, 'only if you installed a handler')),
     el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
 }
 const LANG = { en: 'English', eng: 'English', hi: 'Hindi', hin: 'Hindi', bn: 'Bengali', ben: 'Bengali', ta: 'Tamil', tam: 'Tamil', te: 'Telugu', tel: 'Telugu', ja: 'Japanese', jpn: 'Japanese', ko: 'Korean', kor: 'Korean', es: 'Spanish', spa: 'Spanish', fr: 'French', fra: 'French', fre: 'French', de: 'German', deu: 'German', ger: 'German', ru: 'Russian', rus: 'Russian', ar: 'Arabic', ara: 'Arabic', zh: 'Chinese', zho: 'Chinese', chi: 'Chinese', tr: 'Turkish', tur: 'Turkish', ur: 'Urdu', urd: 'Urdu' };
@@ -792,7 +826,7 @@ const Player = (() => {
   }
   function ccState() { $('#pCC').classList.toggle('on', subSel.value !== ''); }
   function setSubs() {
-    subSel.replaceChildren(el('option', { value: '' }, 'Subtitles: off'));
+    subSel.replaceChildren(el('option', { value: '' }, st.cands.length ? 'Subtitles: off' : 'Subtitles: none found'));
     st.cands.forEach((s, i) => subSel.append(el('option', { value: i }, s.name.length > 34 ? s.name.slice(-34) : s.name)));
     const eng = st.cands.findIndex(s => /eng/i.test(s.name));
     subSel.value = S.subsOn && st.cands.length && st.cands.matched ? String(eng >= 0 ? eng : 0) : '';
@@ -925,7 +959,8 @@ const Player = (() => {
     if (!skipSave) saveProg(); st.idx = i; const v = cur();
     $('#pTitle').textContent = st.movie.t + (st.vids.length > 1 ? ' — ' + v.name : '');
     $('#pNext').style.display = st.vids.length > 1 ? '' : 'none';
-    st.cands = st.folder ? subsFor(st.folder, v) : [];
+    st.cands = []; st.subTouched = false;
+    if (st.folder) subsFor(st.folder, v).then(c => { if (st && cur() === v) { st.cands = c; if (!st.subTouched) setSubs(); } }).catch(() => {});
     subSel.replaceChildren(el('option', { value: '' }, 'Subtitles: off')); audSel.replaceChildren(el('option', {}, 'Audio: default'));
     const p = S.prog[v.url]; let at = st.startAt; st.startAt = null; st.resumed = false;
     if (!(at > 1) && p && !S.done[v.url] && p.t > 10) { at = p.t; st.resumed = true; }
@@ -982,7 +1017,7 @@ const Player = (() => {
     if (!audioOk && !isAV() && st && !st.tries.compat && S.engine !== 'native') { st.tries.compat = true; toast('Switching to compatibility mode to list audio tracks...'); begin('compat', cur().url, V.currentTime); }
   };
   audSel.onchange = () => { if (isAV()) { st.audId = +audSel.value; AV.setAudioTrack(+audSel.value).catch(() => {}); } else if (audioOk) [...NV.audioTracks].forEach((t, i) => t.enabled = i === +audSel.value); };
-  subSel.onchange = applySub;
+  subSel.onchange = () => { if (st) st.subTouched = true; applySub(); };
   engSel.onchange = () => { S.engine = engSel.value; save('engine'); if (!st) return; const eng = pickEngine(cur().name); st.tries = { compat: eng === 'compat', native: eng === 'native', proxy: false }; st.resumed = false; begin(eng, cur().url, V.currentTime); };
   async function switchServer() {
     const alts = alternates(st.movie);
