@@ -29860,7 +29860,7 @@ async function loadVariantInner(variant, wantThreads) {
     try {
       imported = await import(
         /* @vite-ignore */
-        variantUrl
+        variantUrl + "?b=20261213"
       );
     } catch (e1) {
       // a stale or half-cached copy of the loader can fail to evaluate: ask for a fresh one once
