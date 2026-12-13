@@ -370,6 +370,52 @@ async function folder(url) {
   const dirs = all.filter(e => e.isDir && !Names.hidden(e.name) && !/^(subs?|subtitles?)$/i.test(e.name));
   return { videos, subs, dirs, nested };
 }
+/* subtitle tracks inside an MP4 (tx3g / mov_text): browsers ignore them, so the sample table is read from the moov box and each line is fetched with a small Range request */
+async function mp4Subs(url) {
+  try {
+    let total = 0;
+    const get = async (a, z) => { const r = await fetch(url, { headers: { Range: 'bytes=' + a + '-' + z } }); if (!r.ok && r.status !== 206) throw 0; const cr = /\/(\d+)$/.exec(r.headers.get('content-range') || ''); if (cr) total = +cr[1]; return new Uint8Array(await r.arrayBuffer()); };
+    let pos = 0, moov = null;
+    for (let i = 0; i < 60 && !moov; i++) {
+      const h = await get(pos, pos + 15), dv = new DataView(h.buffer, h.byteOffset, h.length); if (h.length < 8) break;
+      let size = dv.getUint32(0); const type = String.fromCharCode(...h.subarray(4, 8));
+      if (size === 1) size = Number(dv.getBigUint64(8)); else if (size === 0) size = (total || pos) - pos;
+      if (type === 'moov') { if (size > 48 << 20) break; moov = await get(pos, pos + size - 1); } else { if (size < 8) break; pos += size; if (total && pos >= total) break; }
+    }
+    if (!moov) return [];
+    const dv = new DataView(moov.buffer, moov.byteOffset, moov.length), tag = o => String.fromCharCode(moov[o], moov[o + 1], moov[o + 2], moov[o + 3]);
+    const kids = (o, e) => { const l = []; while (o + 8 <= e) { let sz = dv.getUint32(o); if (sz < 8 || o + sz > e) break; l.push([tag(o + 4), o + 8, o + sz]); o += sz; } return l; };
+    const find = (o, e, t) => kids(o, e).find(k => k[0] === t);
+    const out = [], aud = []; out.audio = aud;
+    for (const [t, a, e] of kids(8, moov.length)) { if (t !== 'trak') continue;
+      const mdia = find(a, e, 'mdia'); if (!mdia) continue;
+      const hdlr = find(mdia[1], mdia[2], 'hdlr'), mdhd = find(mdia[1], mdia[2], 'mdhd'), minf = find(mdia[1], mdia[2], 'minf'); if (!hdlr || !mdhd || !minf) continue;
+      const ht = tag(hdlr[1] + 8);
+      if (ht === 'soun') { const v1a = moov[mdhd[1]] === 1, lca = dv.getUint16(mdhd[1] + (v1a ? 32 : 20)), stA = find(minf[1], minf[2], 'stbl'), sdA = stA && find(stA[1], stA[2], 'stsd');
+        aud.push({ lang: lca ? String.fromCharCode(((lca >> 10) & 31) + 96, ((lca >> 5) & 31) + 96, (lca & 31) + 96) : '', codec: sdA ? tag(sdA[1] + 12) : '' }); continue; }
+      if (ht !== 'sbtl' && ht !== 'text' && ht !== 'subt') continue;
+      const stbl = find(minf[1], minf[2], 'stbl'); if (!stbl) continue;
+      const B = {}; for (const k of kids(stbl[1], stbl[2])) B[k[0]] = k;
+      const stsd = B.stsd; if (!stsd) continue; const codec = tag(stsd[1] + 12); if (codec !== 'tx3g' && codec !== 'text') continue;
+      const v1 = moov[mdhd[1]] === 1, ts = dv.getUint32(mdhd[1] + (v1 ? 20 : 12)), lc = dv.getUint16(mdhd[1] + (v1 ? 32 : 20));
+      const lang = lc ? String.fromCharCode(((lc >> 10) & 31) + 96, ((lc >> 5) & 31) + 96, (lc & 31) + 96) : '';
+      const sizes = [], nS = dv.getUint32(B.stsz[1] + 8), fixed = dv.getUint32(B.stsz[1] + 4); for (let i = 0; i < nS; i++) sizes.push(fixed || dv.getUint32(B.stsz[1] + 12 + i * 4));
+      const dur = []; { const n = dv.getUint32(B.stts[1] + 4); for (let i = 0; i < n; i++) { const c = dv.getUint32(B.stts[1] + 8 + i * 8), d = dv.getUint32(B.stts[1] + 12 + i * 8); for (let j = 0; j < c; j++) dur.push(d); } }
+      const co = B.co64 || B.stco, wide = !!B.co64, nC = dv.getUint32(co[1] + 4), offs = []; for (let i = 0; i < nC; i++) offs.push(wide ? Number(dv.getBigUint64(co[1] + 8 + i * 8)) : dv.getUint32(co[1] + 8 + i * 4));
+      const sc = [], nR = dv.getUint32(B.stsc[1] + 4); for (let i = 0; i < nR; i++) sc.push([dv.getUint32(B.stsc[1] + 8 + i * 12), dv.getUint32(B.stsc[1] + 12 + i * 12)]);
+      const smp = []; let si = 0, tm = 0;
+      for (let c = 0; c < nC; c++) { let per = 0; for (const r of sc) if (r[0] <= c + 1) per = r[1]; let o = offs[c]; for (let j = 0; j < per && si < nS; j++, si++) { smp.push({ o, z: sizes[si], s: tm / ts, e: (tm + (dur[si] || 0)) / ts }); o += sizes[si]; tm += dur[si] || 0; } }
+      const meta = { lang, name: '', codec: 'tx3g', def: false, forced: false };
+      meta.load = async () => { // text samples are tiny: neighbours are merged into one request, a few requests run at once
+        const live = smp.filter(x => x.z > 2).sort((p, q) => p.o - q.o), grp = []; for (const x of live) { const g = grp[grp.length - 1]; if (g && x.o - (g.end) < 2048 && g.end - g.start < 1 << 20) { g.items.push(x); g.end = x.o + x.z; } else grp.push({ start: x.o, end: x.o + x.z, items: [x] }); }
+        const cues = []; let gi = 0;
+        await Promise.all(Array.from({ length: 6 }, async () => { while (gi < grp.length) { const g = grp[gi++]; let buf; try { buf = await get(g.start, g.end - 1); } catch { continue; }
+          for (const x of g.items) { const d = buf.subarray(x.o - g.start, x.o - g.start + x.z), n = (d[0] << 8) | d[1]; if (!n || n + 2 > d.length) continue; const t = new TextDecoder().decode(d.subarray(2, 2 + n)).replace(/\r/g, '').trim(); if (t) cues.push({ s: x.s, e: x.e > x.s ? x.e : x.s + 3, t }); } } }));
+        return cues.sort((p, q) => p.s - q.s); };
+      out.push(meta); }
+    return out;
+  } catch { return []; }
+}
 /* subtitle tracks inside an MKV: read the Tracks header (first 1.5 MB) to learn language and name of each one */
 async function mkvSubs(url) {
   try {
@@ -396,6 +442,15 @@ async function mkvSubs(url) {
     const res = entries.filter(e => e.type === 17).map(e => ({ num: e.num, lang: (e.bcp || e.lang || '').toLowerCase().split('-')[0], name: e.name || '', codec: e.codec || '', def: !!e.def, forced: !!e.forced }));
     res.scale = scale; return res;
   } catch { return []; }
+}
+// Continue: open the exact episode that was playing, at the saved second (the player reads the position itself)
+async function resumeFrom(a) {
+  const r = S.recent[a.u]; if (!r) return false;
+  if (!a.f) { Player.open({ movie: a, vids: [{ name: a.r, url: a.u, size: 0 }], idx: 0, subs: [] }); return true; }
+  if (!r.ep) return false;
+  try { const f = await folder(r.ep.slice(0, r.ep.lastIndexOf('/') + 1)), idx = f.videos.findIndex(v => v.url === r.ep);
+    if (idx >= 0) { Player.open({ movie: a, vids: f.videos, idx, subs: f.subs, folder: f }); return true; } } catch {}
+  return false;
 }
 const epOf = n => { const m = n.match(/s(\d{1,2})e(\d{1,3})/i) || n.match(/(?<![0-9])(\d{1,2})x(\d{2,3})(?![0-9])/i); return m ? (+m[1]) + 'x' + (+m[2]) : null; };
 const subCache = new Map();
@@ -618,7 +673,7 @@ function Home(app) {
     const hero = el('div', { class: 'hero' }, el('div', { class: 'sh' }),
       el('div', { class: 'in' }, el('h1', {}, hm.t), el('div', { class: 'mu', id: 'hmeta' }, [hm.y, hm.tv ? 'Series' : 'Movie'].filter(Boolean).join(' · ')),
         el('p', { id: 'hov', class: 'mu' }, ''),
-        el('div', { class: 'btns' }, el('button', { class: 'pri', onclick: () => go('detail', { m: hm }) }, rec[0] ? 'Continue' : 'Open'), el('button', { onclick: surprise }, 'Surprise me'))));
+        el('div', { class: 'btns' }, el('button', { class: 'pri', onclick: async () => { if (rec[0] && await resumeFrom(hm) !== false) return; go('detail', { m: hm }); } }, rec[0] ? 'Continue' : 'Open'), el('button', { onclick: surprise }, 'Surprise me'))));
     app.append(hero);
     getMeta(hm).then(x => { if (!x) return; if (x.b) hero.style.backgroundImage = 'url(' + IMG + 'w1280' + x.b + ')'; const o = $('#hov'); if (o) o.textContent = (x.o || '').slice(0, 220); });
   } else if (S.indexing) app.append(el('div', { class: 'scanp' }, el('h2', {}, 'Setting up your library'), el('div', { class: 'pbar' }, el('i', { id: 'scanbar' })), el('p', { id: 'scantxt', class: 'mu' }, S.indexing), el('p', { class: 'mu' }, 'This runs by itself, only the first time. Keep this page open.')));
@@ -749,6 +804,7 @@ async function Detail(app) {
 
   async function startFrom(a) {
     if (!a.f) return Player.open({ movie: a, vids: [{ name: a.r, url: a.u, size: 0 }], idx: 0, subs: [] });
+    if (await resumeFrom(a) !== false) return;
     try {
       let f = await folder(a.u);
       if (!f.videos.length && f.dirs.length) { toast('Pick a season below'); if (a.u !== m.u) { view.cur = a.u; sync(); render(); } return; }
@@ -885,28 +941,27 @@ const Player = (() => {
   };
   // the libav-based modes have no AAC decoder: those tracks stay silent there
   const noSound = t => !!AV && AV.strategy !== 'remux' && AV.strategy !== 'native' && /^aac$/i.test(t.codec || '');
-  const trackName = t => { const l = (t.language || '').toLowerCase(); return (LANG[l] || (l && l !== 'und' ? l.toUpperCase() : 'Audio ' + (t.id + 1))) + ' (' + String(t.codec || '').toUpperCase() + (t.channels > 2 ? ' ' + t.channels + 'ch' : '') + ')'; };
+  const CODECN = { 'mp4a': 'AAC', 'ac-3': 'AC3', 'ec-3': 'E-AC3', 'dtsc': 'DTS', 'dtsh': 'DTS', 'opus': 'Opus', 'fLaC': 'FLAC', '.mp3': 'MP3' };
+  const mp4Aud = i => st && st.mp4a && st.mp4a[i] && st.mp4a[i].lang && st.mp4a[i].lang !== 'und' ? st.mp4a[i] : null;
+  const trackName = (t, i) => { const ma = mp4Aud(i); if (ma && !(t.language && t.language !== 'und')) return (LANG[ma.lang] || ma.lang.toUpperCase()) + (CODECN[ma.codec] ? ' (' + CODECN[ma.codec] + ')' : ''); const l = (t.language || '').toLowerCase(); return (LANG[l] || (l && l !== 'und' ? l.toUpperCase() : 'Audio ' + (t.id + 1))) + ' (' + String(t.codec || '').toUpperCase() + (t.channels > 2 ? ' ' + t.channels + 'ch' : '') + ')'; };
 
   /* --- subtitles --- */
   const embeddedNative = () => [...NV.textTracks].filter(t => (!trackEl || t !== trackEl.track) && (t.kind === 'subtitles' || t.kind === 'captions'));
   function refreshEmbedded() {
     const keep = subSel.value;
     [...subSel.options].filter(o => /^[ecx]/.test(o.value)).forEach(o => o.remove());
-    if (isAV()) {
-      (AV.subtitleTracks || []).filter(t => !t.sidecarUrl).forEach(t => subSel.append(el('option', { value: 'c' + t.id }, 'Embedded: ' + (LANG[(t.language || '').toLowerCase()] || t.language || 'track ' + t.id))));
-      const em = st && st.emb ? st.emb.meta : [];
-      em.forEach((m, k) => { if (/^S_(HDMV|VOBSUB|DVBSUB)|pgs|dvd_sub|dvb_sub|hdmv/i.test(m.codec)) return;
-        subSel.append(el('option', { value: 'x' + k }, 'Embedded: ' + (LANG[m.lang] || m.lang || 'track ' + (k + 1)) + (m.name && !/^(english|eng)$/i.test(m.name) ? ' - ' + m.name.slice(0, 22) : '') + (m.forced ? ' (forced)' : ''))); });
-      if ([...subSel.options].some(o => o.value === keep)) subSel.value = keep;
-      if (st && !st.subTouched && !st.embAuto && S.subsOn && subSel.value === '') {
-        const k = em.findIndex(m => m.lang === 'en' || m.lang === 'eng') ;
-        const pick = em.findIndex(m => (m.lang === 'en' || m.lang === 'eng') && !m.forced && !/sdh|commentary/i.test(m.name));
-        const use = pick >= 0 ? pick : k;
-        if (use >= 0 && [...subSel.options].some(o => o.value === 'x' + use)) { st.embAuto = true; subSel.value = 'x' + use; applySub(); }
-      }
-    }
+    if (isAV()) (AV.subtitleTracks || []).filter(t => !t.sidecarUrl).forEach(t => subSel.append(el('option', { value: 'c' + t.id }, 'Embedded: ' + (LANG[(t.language || '').toLowerCase()] || t.language || 'track ' + t.id))));
     else embeddedNative().forEach((t, i) => subSel.append(el('option', { value: 'e' + i }, 'Embedded: ' + (t.label || t.language || 'track ' + (i + 1)))));
-    if (!isAV() && [...subSel.options].some(o => o.value === keep)) subSel.value = keep;
+    const em = st && st.emb ? st.emb.meta : [];
+    em.forEach((m, k) => { if (/^S_(HDMV|VOBSUB|DVBSUB)|pgs|dvd_sub|dvb_sub|hdmv/i.test(m.codec)) return;
+      subSel.append(el('option', { value: 'x' + k }, 'Embedded: ' + (LANG[m.lang] || m.lang || 'track ' + (k + 1)) + (m.name && !/^(english|eng)$/i.test(m.name) ? ' - ' + m.name.slice(0, 22) : '') + (m.forced ? ' (forced)' : ''))); });
+    if ([...subSel.options].some(o => o.value === keep)) subSel.value = keep;
+    if (st && !st.subTouched && !st.embAuto && S.subsOn && subSel.value === '') {
+      const k = em.findIndex(m => m.lang === 'en' || m.lang === 'eng');
+      const pick = em.findIndex(m => (m.lang === 'en' || m.lang === 'eng') && !m.forced && !/sdh|commentary/i.test(m.name));
+      const use = pick >= 0 ? pick : k;
+      if (use >= 0 && [...subSel.options].some(o => o.value === 'x' + use)) { st.embAuto = true; subSel.value = 'x' + use; applySub(); }
+    }
     ccState();
   }
   function ccState() { $('#pCC').classList.toggle('on', subSel.value !== ''); }
@@ -939,7 +994,9 @@ const Player = (() => {
     if (val !== '') lastSub = val;
     const emb = isAV() ? [] : embeddedNative();
     if (val === '' || /^[ecx]/.test(val)) {
-      if (val.startsWith('x')) { ccState(); return; }
+      if (val.startsWith('x')) { const k = embK, m = st.emb && st.emb.meta[k];
+        if (m && m.load && !m.loaded) { m.loaded = true; toast('Loading subtitles...'); m.load().then(c => { if (st && st.emb) st.emb.cues[k] = c; if (!c.length) toast('This subtitle track is empty'); }).catch(() => { m.loaded = false; toast('Could not read the subtitles'); }); }
+        ccState(); return; }
       if (isAV()) { try { await AV.setSubtitleTrack(val.startsWith('c') ? +val.slice(1) : null); } catch {} }
       else { const k = val.startsWith('e') ? +val.slice(1) : -1; emb.forEach((t, i) => { t.mode = i === k ? 'showing' : 'disabled'; }); }
       return;
@@ -960,21 +1017,22 @@ const Player = (() => {
     if (!st) return;
     if (isAV()) {
       const a = AV.audioTracks || []; audioOk = a.length > 1;
-      audSel.replaceChildren(...(a.length ? a.map(t => el('option', { value: t.id }, trackName(t) + (noSound(t) ? ' - no sound in this mode' : ''))) : [el('option', {}, 'Audio: default')]));
+      audSel.replaceChildren(...(a.length ? a.map((t, i) => el('option', { value: t.id }, trackName(t, i) + (noSound(t) ? ' - no sound in this mode' : ''))) : [el('option', {}, 'Audio: default')]));
       if (a.length > 1 && !st.enSet) {
         st.enSet = true;
-        const ok = a.filter(t => !noSound(t)), en = ok.find(t => /^en/i.test(t.language || '')) || ok[0] || a[0];
+        const isEn = t => /^en/i.test(t.language || '') || /^en/i.test((mp4Aud(a.indexOf(t)) || {}).lang || ''), ok = a.filter(t => !noSound(t)), en = ok.find(isEn) || ok[0] || a[0];
         if (en.id !== a[0].id) AV.setAudioTrack(en.id).catch(() => {});
         st.audId = en.id;
-        if (a.some(noSound) && !a.some(t => /^en/i.test(t.language || '') && !noSound(t))) toast('Some audio tracks cannot play in this mode. Tap Why no sound/subs? for details');
+        if (a.some(noSound) && !a.some(t => isEn(t) && !noSound(t))) toast('Some audio tracks cannot play in this mode. Tap Why no sound/subs? for details');
       }
       if (a.length > 1 && st.audId != null) audSel.value = String(st.audId);
       return;
     }
     const at = NV.audioTracks; audioOk = !!(at && at.length > 1);
     if (audioOk) {
-      audSel.replaceChildren(...[...at].map((t, i) => el('option', { value: i }, t.label || LANG[(t.language || '').toLowerCase()] || t.language || 'Audio ' + (i + 1))));
-      let en = [...at].findIndex(t => /^en/i.test(t.language || '') || /eng/i.test(t.label || ''));
+      const lbl = (t, i) => { const ma = mp4Aud(i), g = /^(sound ?handler|soundhandler|audio|stereo|mono|und|)$/i.test(t.label || '') ? '' : t.label; return (ma ? (LANG[ma.lang] || ma.lang.toUpperCase()) + (CODECN[ma.codec] ? ' (' + CODECN[ma.codec] + ')' : '') : '') || g || LANG[(t.language || '').toLowerCase()] || (t.language && t.language !== 'und' ? t.language : '') || 'Audio ' + (i + 1); };
+      audSel.replaceChildren(...[...at].map((t, i) => el('option', { value: i }, lbl(t, i))));
+      let en = [...at].findIndex((t, i) => /^en/i.test(t.language || '') || /eng/i.test(t.label || '') || /^en/i.test((mp4Aud(i) || {}).lang || ''));
       if (en < 0) en = [...at].findIndex(t => t.enabled);
       [...at].forEach((t, i) => t.enabled = i === en); audSel.value = en;
     }
@@ -1010,7 +1068,7 @@ const Player = (() => {
         await makeAV(); if (!st) { destroyAV(); swapping = false; return; }
         wire(AV); V = AV;
         const meta = await Promise.race([metaP, sleep(5000).then(() => [])]); if (!st) { destroyAV(); swapping = false; return; }
-        st.emb = { meta, cues: meta.map(() => []) }; const w = FR.contentWindow;
+        st.emb = !meta.length && st.mp4 ? st.mp4 : { meta, cues: meta.map(() => []) }; const w = FR.contentWindow;
         const dd = meta.map(() => new Set());
         w.__avSub = (k, s0, e0, t) => { const c = st && st.emb && st.emb.cues[k]; if (!c) return; const m0 = meta[k], ass = m0 && /ASS|SSA/i.test(m0.codec); const key = Math.round(s0 * 100) + t; if (dd[k].has(key)) return; dd[k].add(key);
           if (ass) { t = t.split(',').slice(8).join(',').replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim(); if (!t) return; }
@@ -1019,7 +1077,7 @@ const Player = (() => {
         refreshEmbedded();
         w.__avSubMeta = names => { if (st && st.emb && !st.emb.meta.length) { st.emb.meta = names.map(n => ({ lang: '', name: '', codec: n })); st.emb.cues = names.map(() => []); refreshEmbedded(); } };
         wd = setTimeout(() => { if (st && isAV() && !(V.currentTime > 0)) fail('timed out loading'); }, 40000);
-      } else { destroyAV(); st.emb = null; V = NV; NV.style.display = ''; }
+      } else { destroyAV(); st.emb = st.mp4 || null; V = NV; NV.style.display = ''; refreshEmbedded(); }
     } catch (e) { swapping = false; return fail('compatibility player did not load: ' + (e && e.message || e)); }
     V.volume = +vol.value / 100; V.playbackRate = +spd.value; applyFit();
     V.addEventListener('loadedmetadata', () => { if (at > 1) { V.currentTime = at; if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
@@ -1056,7 +1114,10 @@ const Player = (() => {
     if (!skipSave) saveProg(); st.idx = i; const v = cur();
     $('#pTitle').textContent = st.movie.t + (st.vids.length > 1 ? ' — ' + v.name : '');
     $('#pNext').style.display = st.vids.length > 1 ? '' : 'none';
-    st.cands = []; st.subTouched = false; st.embAuto = false; embK = -1; embLoop();
+    st.cands = []; st.subTouched = false; st.embAuto = false; embK = -1; embLoop(); st.mp4 = null; st.mp4a = null;
+    if (/\.(mp4|m4v|mov)$/i.test(v.name)) mp4Subs(playable(v.url)).then(meta => { if (st && cur() === v && meta.audio && meta.audio.length) { st.mp4a = meta.audio; st.enSet = false; refreshAudio();
+      // Chrome cannot switch audio tracks of a normal MP4: the compatibility player can
+      if (meta.audio.length > 1 && !isAV() && !(NV.audioTracks && NV.audioTracks.length > 1) && !st.audSwitched) { st.audSwitched = true; st.tries.compat = true; begin('compat', v.url, NV.currentTime || 0); } } if (st && cur() === v && meta.length) { st.mp4 = { meta, cues: meta.map(() => []) }; if (!st.emb || !st.emb.meta.length) { st.emb = st.mp4; refreshEmbedded(); } } });
     if (st.folder) subsFor(st.folder, v).then(c => { if (st && cur() === v) { st.cands = c; if (!st.subTouched) setSubs(); } }).catch(() => {});
     subSel.replaceChildren(el('option', { value: '' }, 'Subtitles: off')); audSel.replaceChildren(el('option', {}, 'Audio: default'));
     const p = S.prog[v.url]; let at = st.startAt; st.startAt = null; st.resumed = false;
@@ -1086,7 +1147,7 @@ const Player = (() => {
     if (isa) {
       const at = AV.audioTracks || [], sel = at.find(t => String(t.id) === String(audSel.value)) || at[0];
       if (!at.length) { aok = false; al.push('This file has no audio track the engine can read.'); }
-      at.forEach(t => al.push((t === sel ? '> ' : '  ') + trackName(t) + (noSound(t) ? '  [cannot be decoded in this mode]' : '')));
+      at.forEach((t, i) => al.push((t === sel ? '> ' : '  ') + trackName(t, i) + (noSound(t) ? '  [cannot be decoded in this mode]' : '')));
       if (sel && noSound(sel)) { aok = false; al.push('The selected track is AAC. Compatibility mode (libav) has no AAC decoder, so it stays silent. Pick another audio track, or use the Normal engine / Open in app.'); }
       log.filter(x => /audio/i.test(x)).slice(-3).forEach(x => { aok = false; al.push('Engine: ' + x); });
       if (V.muted || V.volume === 0) { aok = false; al.push('Player volume is muted or 0.'); }

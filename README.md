@@ -7,6 +7,8 @@ Live site (after enabling GitHub Pages): https://shohanurshihab.github.io/FTP-Fl
 - Embedded subtitles (SRT/ASS inside MKV) are read from the bytes the player already downloads and shown in an overlay; picture subtitles (PGS/VobSub) cannot be shown
 - "Why no sound/subs?" button in the player explains what failed (codec, track, subtitle matching) and can copy a report
 - Fixed: H.264+AAC MKV files did not play (response chunks from the parent frame failed the engine's Uint8Array check)
+- MP4 subtitles (tx3g / mov_text) are read from the file's sample table and shown in the overlay; MP4 audio names come from the file's language tags (not "SoundHandler"); MP4s with several audio tracks switch to the compatibility player so tracks can be chosen
+- Continue opens the exact episode and second where you stopped (no season/episode picking)
 - Servers tab (next to Library): every server with its own indexed titles, search, Movies/Shows filter
 - Plain http:// servers: added by address (scheme optional), read and played through the CORS proxy on the https site
 - Subtitles: only the ones that belong to the playing file or episode (same name or SxE number); reads Subs / Subtitles / English / Eng Subs folders, including per-episode folders inside them
