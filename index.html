@@ -750,7 +750,19 @@ function Settings(app) {
       (() => { const l = LS.get('lastscan', null); return l ? el('div', { class: 'mu', style: 'margin:6px 0' }, 'Last scan: ' + l.n + ' titles, ' + l.fail + ' folders failed' + (l.failed && l.failed.length ? '. e.g. ' + l.failed.slice(0, 3).map(dec).join(' , ') : '')) : ''; })(),
       el('button', { class: 'pri', onclick: () => crawl() }, 'Rebuild search index'), ' ',
       el('button', { onclick: () => { cache.clear(); S.meta = {}; save('meta'); toast('Caches cleared'); } }, 'Clear caches'), ' ',
+      el('button', { title: 'Forget everything read from the servers. Keeps your server list, CORS proxy, TMDB key, settings, My List and watch history.', onclick: resetServerData }, 'Reset server data'), ' ',
       el('button', { onclick: () => { if (confirm('Clear watch history and progress?')) { S.recent = {}; S.prog = {}; S.done = {}; ['recent', 'prog', 'done'].forEach(save); render(); } } }, 'Clear history')));
+}
+
+
+// forget everything that was read from the servers (index, folder listings, scan log); keeps servers, proxy, TMDB key, settings, list and history
+async function resetServerData() {
+  if (S.indexing) return toast('Wait for the running scan to finish');
+  if (!confirm('Delete the search index and every cached folder listing?\n\nYour servers, CORS proxy, TMDB key, settings, My List and watch history stay.')) return;
+  cache.clear(); subCache.clear(); directHosts.clear();
+  for (const k of await idb.keys()) if (typeof k === 'string' && (k === 'index' || k.startsWith('dir:'))) await idb.del(k);
+  S.items = []; ['lastscan', 'lastscanAt', 'missDay'].forEach(k => { try { localStorage.removeItem(k); } catch {} });
+  updIdx(); toast('Server data cleared. Use Rebuild search index to scan again'); render();
 }
 
 /* ---------- detail ---------- */
