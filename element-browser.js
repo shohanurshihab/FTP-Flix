@@ -31647,6 +31647,13 @@ var REMUXABLE_CONTAINERS = /* @__PURE__ */ new Set([
   "mpegts"
 ]);
 function classifyContext(ctx) {
+  const r = classifyContext0(ctx);
+  // a file with embedded text subtitles must go through libav (hybrid) so they can be read; the plain remux path cannot see them
+  if (globalThis.__subHint && r.strategy === "remux" && NATIVE_VIDEO_CODECS.has(ctx.videoTracks[0]?.codec) && webCodecsAvailable())
+    return { class: "HYBRID_CANDIDATE", strategy: "hybrid", reason: "embedded subtitles need the libav reader", fallbackChain: ["fallback"] };
+  return r;
+}
+function classifyContext0(ctx) {
   const video = ctx.videoTracks[0];
   const audio = ctx.audioTracks[0];
   if (!video) {
@@ -33406,6 +33413,37 @@ function asUint8(x) {
 }
 
 // src/strategies/hybrid/decoder.ts
+// ---- embedded text subtitles (SRT / ASS / WebVTT in MKV): handed to the page through globalThis.__avSub ----
+async function __subInit(libav, streams) {
+  const list = [];
+  for (const st of streams) {
+    if (st.codec_type !== (libav.AVMEDIA_TYPE_SUBTITLE ?? 3)) continue;
+    let name = ""; try { name = await libav.avcodec_get_name(st.codec_id); } catch {}
+    list.push({ index: st.index, name, tb: st.time_base_num && st.time_base_den ? [st.time_base_num, st.time_base_den] : [1, 1e3], seen: new Set() });
+  }
+  try { globalThis.__avSubLibav && globalThis.__avSubMeta && globalThis.__avSubMeta(list.map((x) => x.name)); } catch {}
+  return list.length ? list : null;
+}
+function __subPump(sub, packets) {
+  if (!sub || !globalThis.__avSub || !globalThis.__avSubLibav) return;
+  sub.forEach((s, k) => {
+    const pk = packets[s.index]; if (!pk || !pk.length) return;
+    if (!/^(subrip|srt|ass|ssa|webvtt|text|subviewer|microdvd)$/.test(s.name)) return;
+    for (const p of pk) {
+      try {
+        const start = packetPtsSec(p, s.tb); if (start == null || !p.data) continue;
+        const dur = ((p.durationhi ?? 0) * 4294967296 + (p.duration ?? 0)) * s.tb[0] / s.tb[1];
+        let t = new TextDecoder("utf-8").decode(p.data);
+        if (s.name === "ass" || s.name === "ssa") t = t.split(",").slice(8).join(",");
+        t = t.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ").replace(/\r/g, "").trim();
+        if (!t) continue;
+        const key = Math.round(start * 100) + t;
+        if (s.seen.has(key)) continue; s.seen.add(key);
+        globalThis.__avSub(k, start, dur > 0 && dur < 60 ? start + dur : start + 4, t);
+      } catch {}
+    }
+  });
+}
 async function startHybridDecoder(opts) {
   const variant = pickLibavVariant(opts.context);
   const libav = await loadLibav(variant);
@@ -33414,6 +33452,7 @@ async function startHybridDecoder(opts) {
   const inputHandle = await prepareLibavInput2(libav, opts.filename, opts.source, opts.transport);
   const readPkt = await libav.av_packet_alloc();
   const [fmt_ctx, streams] = await libav.ff_init_demuxer_file(opts.filename);
+  const __sub = await __subInit(libav, streams);
   const videoStream = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
   const firstAudioTrackId = opts.context.audioTracks[0]?.id;
   const __audStreams = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
@@ -33569,6 +33608,7 @@ async function startHybridDecoder(opts) {
         return;
       }
       if (myToken !== pumpToken || destroyed) return;
+      if (__sub) __subPump(__sub, packets);
       const videoPackets = videoStream ? packets[videoStream.index] : void 0;
       const audioPackets = audioStream ? packets[audioStream.index] : void 0;
       if (videoPackets && videoTimeBase) {
@@ -34096,6 +34136,7 @@ async function startDecoder(opts) {
   const inputHandle = await prepareLibavInput2(libav, opts.filename, opts.source, opts.transport);
   const readPkt = await libav.av_packet_alloc();
   const [fmt_ctx, streams] = await libav.ff_init_demuxer_file(opts.filename);
+  const __sub = await __subInit(libav, streams);
   const videoStream = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
   const firstAudioTrackId = opts.context.audioTracks[0]?.id;
   const __audStreams = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
@@ -34262,6 +34303,7 @@ async function startDecoder(opts) {
         return;
       }
       if (myToken !== pumpToken || destroyed) return;
+      if (__sub) __subPump(__sub, packets);
       const videoPackets = videoStream ? packets[videoStream.index] : void 0;
       const audioPackets = audioStream ? packets[audioStream.index] : void 0;
       if (videoPackets && videoTimeBase) {

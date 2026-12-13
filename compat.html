@@ -4,6 +4,62 @@
 <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}avbridge-video{display:block;width:100%;height:100%}</style>
 <script>
 // use the parent page's patched fetch (adds a Content-Range header that some CORS extensions hide)
-try { if (parent !== window && parent.fetch) window.fetch = (...a) => parent.fetch(...a); } catch (e) {}
+// the response is rebuilt inside this frame: chunks from the parent's realm fail the `instanceof Uint8Array` checks of the engine
+try { if (parent !== window && parent.fetch) { const pf = parent.fetch; window.fetch = async (...a) => {
+  const r = await pf(...a); if (!r.body || r.status === 204) return r;
+  const rd = r.body.getReader(), tap = window.__subTap ? makeTap(window.__subTap) : null;
+  return new Response(new ReadableStream({ async pull(c) { const x = await rd.read(); if (x.done) c.close(); else { const u = new Uint8Array(x.value); if (tap) try { tap(u); } catch {} c.enqueue(u); } }, cancel() { return rd.cancel(); } }), { status: r.status, statusText: r.statusText, headers: [...r.headers] });
+}; } } catch (e) {}
+
+// ---- reads embedded subtitle blocks out of the MKV bytes the engine downloads anyway (no extra traffic) ----
+function makeTap(cfg) {
+  let buf = new Uint8Array(0), synced = false, skip = 0, cts = 0, pend = null;
+  const hdr = (b, p) => { if (p >= b.length) return 'need'; let l = 1, m = 0x80; while (l <= 4 && !(b[p] & m)) { l++; m >>= 1; } if (l > 4) return null; if (p + l >= b.length) return 'need';
+    let id = 0; for (let i = 0; i < l; i++) id = id * 256 + b[p + i]; const q = p + l; let sl = 1; m = 0x80; while (sl <= 8 && !(b[q] & m)) { sl++; m >>= 1; } if (sl > 8) return null; if (q + sl > b.length) return 'need';
+    let sz = b[q] & (m - 1), ones = sz === m - 1; for (let i = 1; i < sl; i++) { sz = sz * 256 + b[q + i]; if (b[q + i] !== 255) ones = false; } return [id, ones ? Infinity : sz, l + sl]; };
+  const findCluster = (b, from) => { for (let i = from; i + 4 < b.length; i++) if (b[i] === 0x1F && b[i + 1] === 0x43 && b[i + 2] === 0xB6 && b[i + 3] === 0x75) { const h = hdr(b, i); if (h && h !== 'need') return i; } return -1; };
+  const out = (k, s, e, t) => { try { cfg.emit(k, s, e, t); } catch {} };
+  const flush = () => { if (pend) { out(pend.k, pend.s, pend.e, pend.t); pend = null; } };
+  const uint = (b, p, z) => { let v = 0; for (let i = 0; i < z; i++) v = v * 256 + b[p + i]; return v; };
+  return function feed(chunk) {
+    if (skip > 0) { if (chunk.length <= skip) { skip -= chunk.length; return; } chunk = chunk.subarray(skip); skip = 0; }
+    let b = chunk; if (buf.length) { b = new Uint8Array(buf.length + chunk.length); b.set(buf); b.set(chunk, buf.length); }
+    let p = 0;
+    if (!synced) { const i = findCluster(b, 0); if (i < 0) { buf = b.slice(Math.max(0, b.length - 4)); return; } p = i; synced = true; }
+    for (;;) {
+      const h = hdr(b, p);
+      if (h === 'need') break;
+      if (h === null) { flush(); const i = findCluster(b, p + 1); if (i < 0) { p = Math.max(p, b.length - 4); synced = false; break; } p = i; continue; }
+      const [id, sz, hl] = h;
+      if (id !== 0x9B) flush();
+      if (id === 0x1F43B675 || id === 0xA0 || id === 0x18538067 || sz === Infinity) { p += hl; continue; }
+      const total = hl + sz;
+      if (id === 0xA3 || id === 0xA1) {
+        if (b.length - p < hl + 4) break;
+        const d = p + hl; let l = 1, m = 0x80; while (l <= 2 && !(b[d] & m)) { l++; m >>= 1; }
+        let tn = -1; if (l <= 2) { tn = b[d] & (m - 1); for (let i = 1; i < l; i++) tn = tn * 256 + b[d + i]; }
+        const k = cfg.nums.indexOf(tn);
+        if (k >= 0 && sz < 65536) {
+          if (b.length - p < total) break;
+          const rel = (b[d + l] << 8 | b[d + l + 1]) << 16 >> 16, tsec = (cts + rel) * cfg.scale / 1e9;
+          const text = new TextDecoder().decode(b.subarray(d + l + 3, p + total));
+          const o = { k, s: tsec, e: tsec + 4, t: text };
+          if (id === 0xA3) out(o.k, o.s, o.e, o.t); else pend = o;
+          p += total; continue;
+        }
+      } else if (id === 0xE7 || id === 0x9B) {
+        if (b.length - p < total) break;
+        if (id === 0xE7) cts = uint(b, p + hl, sz); else if (pend) { pend.e = pend.s + uint(b, p + hl, sz) * cfg.scale / 1e9; flush(); }
+        p += total; continue;
+      }
+      if (b.length - p >= total) { p += total; continue; }
+      skip = total - (b.length - p); p = b.length; break;
+    }
+    buf = p < b.length ? b.slice(p) : new Uint8Array(0);
+  };
+}
+// the engine's warnings/errors are kept so the player can explain what went wrong ("Why no sound?")
+window.__log = [];
+for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { try { window.__log.push(a.map(x => x && x.message ? x.message : String(x)).join(' ').slice(0, 300)); if (window.__log.length > 60) window.__log.shift(); } catch {} o(...a); }; }
 window.ready = import('./element-browser.js');
 </script>

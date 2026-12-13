@@ -4,6 +4,9 @@ A single-file (`index.html`) Netflix-style browser for nginx / h5ai / Apache dir
 Live site (after enabling GitHub Pages): https://shohanurshihab.github.io/FTP-Flix/
 
 - Search all servers, merged duplicates with a server picker, continue watching, My List, mark watched, surprise me
+- Embedded subtitles (SRT/ASS inside MKV) are read from the bytes the player already downloads and shown in an overlay; picture subtitles (PGS/VobSub) cannot be shown
+- "Why no sound/subs?" button in the player explains what failed (codec, track, subtitle matching) and can copy a report
+- Fixed: H.264+AAC MKV files did not play (response chunks from the parent frame failed the engine's Uint8Array check)
 - Servers tab (next to Library): every server with its own indexed titles, search, Movies/Shows filter
 - Plain http:// servers: added by address (scheme optional), read and played through the CORS proxy on the https site
 - Subtitles: only the ones that belong to the playing file or episode (same name or SxE number); reads Subs / Subtitles / English / Eng Subs folders, including per-episode folders inside them

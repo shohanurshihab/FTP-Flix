@@ -67,6 +67,7 @@ h2{margin:26px 0 10px;font-size:18px}
 #pl.show{display:block}
 #pl video,#pl avbridge-video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #pl video::cue{font-size:var(--cue,100%)}
+#embSub{position:absolute;left:6%;right:6%;bottom:11%;text-align:center;pointer-events:none;color:#fff;font-weight:600;font-size:calc(clamp(15px,2.3vw,32px) * var(--cs,1));line-height:1.25;white-space:pre-line;text-shadow:0 0 3px #000,0 0 3px #000,1px 1px 3px #000,-1px -1px 3px #000;z-index:2}
 #pl .top,#pl .bot{position:absolute;left:0;right:0;padding:14px 20px;transition:opacity .25s;background:linear-gradient(#000c,transparent)}
 #pl .top{top:0;display:flex;gap:12px;align-items:center}
 #pl .bot{bottom:0;background:linear-gradient(transparent,#000d)}
@@ -145,7 +146,7 @@ h2{margin:26px 0 10px;font-size:18px}
       <div class="grp"><label>Engine</label><select id="pEng" title="Auto tries the normal player first, then compatibility mode"><option value="auto">Auto</option><option value="native">Normal (fast)</option><option value="compat">Compatible (any codec)</option></select></div>
       <div class="grp"><label>Speed</label><select id="pSpd" title="Speed"></select></div>
       <div class="grp"><label>Picture</label><button id="pAsp" title="Aspect: Fit / Fill / Zoom">Fit</button><button id="pPip" title="Picture in picture">PiP</button></div>
-      <div class="grp"><label>More</label><button id="pLock" title="Lock controls">&#128274; Lock</button><button id="pShare">Share</button><button id="pExt" title="Open in VLC, Infuse, MX Player or copy the link">Open in app</button></div>
+      <div class="grp"><label>More</label><button id="pLock" title="Lock controls">&#128274; Lock</button><button id="pShare">Share</button><button id="pExt" title="Open in VLC, Infuse, MX Player or copy the link">Open in app</button><button id="pDiag" title="Explain why video, sound or subtitles are missing">Why no sound/subs?</button></div>
     </div>
   </div>
 </div>
@@ -368,6 +369,33 @@ async function folder(url) {
   }
   const dirs = all.filter(e => e.isDir && !Names.hidden(e.name) && !/^(subs?|subtitles?)$/i.test(e.name));
   return { videos, subs, dirs, nested };
+}
+/* subtitle tracks inside an MKV: read the Tracks header (first 1.5 MB) to learn language and name of each one */
+async function mkvSubs(url) {
+  try {
+    const r = await fetch(url, { headers: { Range: 'bytes=0-1572863' } });
+    if (!r.ok && r.status !== 206) return [];
+    const rd = r.body.getReader(), parts = []; let n = 0;
+    while (n < 1572864) { const { done, value } = await rd.read(); if (done) break; parts.push(value); n += value.length; }
+    rd.cancel().catch(() => {});
+    const b = new Uint8Array(n); let o = 0; for (const x of parts) { b.set(x, o); o += x.length; }
+    const hdr = p => { let l = 1, m = 0x80; while (l <= 4 && !(b[p] & m)) { l++; m >>= 1; } if (l > 4) return null; let id = 0; for (let i = 0; i < l; i++) id = id * 256 + b[p + i];
+      const q = p + l; let sl = 1; m = 0x80; while (sl <= 8 && !(b[q] & m)) { sl++; m >>= 1; } if (sl > 8) return null; let sz = b[q] & (m - 1); for (let i = 1; i < sl; i++) sz = sz * 256 + b[q + i]; return [id, sz, l + sl]; };
+    const num = (p, z) => { let v = 0; for (let i = 0; i < z; i++) v = v * 256 + b[p + i]; return v; }, str = (p, z) => new TextDecoder().decode(b.subarray(p, p + z)).replace(/\0+$/, '');
+    const entries = []; let p = 0, scale = 1e6;
+    while (p < n) {
+      const h = hdr(p); if (!h) break; const [id, sz, hl] = h;
+      if (id === 0x1F43B675) break;                                   // first Cluster: tracks are always before it
+      if (id === 0x18538067 || id === 0x1654AE6B) { p += hl; continue; } // Segment, Tracks: look inside
+      if (id === 0xAE) { entries.push({}); p += hl; continue; }          // TrackEntry: look inside
+      const e = entries[entries.length - 1], d = p + hl;
+      if (id === 0x2AD7B1 && d + sz <= n) scale = num(d, sz);
+      if (e && d + sz <= n) { if (id === 0x83) e.type = num(d, sz); else if (id === 0xD7) e.num = num(d, sz); else if (id === 0x86) e.codec = str(d, sz); else if (id === 0x22B59C) e.lang = str(d, sz); else if (id === 0x22B59D) e.bcp = str(d, sz); else if (id === 0x536E) e.name = str(d, sz); else if (id === 0x88) e.def = num(d, sz); else if (id === 0x55AA) e.forced = num(d, sz); }
+      if (!isFinite(sz)) break; p = d + sz;
+    }
+    const res = entries.filter(e => e.type === 17).map(e => ({ num: e.num, lang: (e.bcp || e.lang || '').toLowerCase().split('-')[0], name: e.name || '', codec: e.codec || '', def: !!e.def, forced: !!e.forced }));
+    res.scale = scale; return res;
+  } catch { return []; }
 }
 const epOf = n => { const m = n.match(/s(\d{1,2})e(\d{1,3})/i) || n.match(/(?<![0-9])(\d{1,2})x(\d{2,3})(?![0-9])/i); return m ? (+m[1]) + 'x' + (+m[2]) : null; };
 const subCache = new Map();
@@ -834,7 +862,10 @@ const COMPAT_EXT = new Set(['mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'm2
 const Player = (() => {
   const P = $('#pl'), NV = $('#v'), seek = $('#seek'), vol = $('#vol'), subSel = $('#pSub'), audSel = $('#pAud'), spd = $('#pSpd'), engSel = $('#pEng');
   let V = NV, AV = null, swapping = false, wd = 0, silentT = 0, lastTxt = '';
-  let st = null, idle, tick, trackEl = null, aspect = 0, subUrl = null, cues = null, subOff = 0, subLabel = '', cueSz = 0, lastSub = '', audioOk = false, hinted = false;
+  let st = null, idle, tick, trackEl = null, aspect = 0, subUrl = null, cues = null, subOff = 0, subLabel = '', cueSz = 0, lastSub = '', audioOk = false, hinted = false, embK = -1, embT = 0;
+  const embBox = el('div', { id: 'embSub' }); P.append(embBox);
+  const embCues = () => (st && st.emb && st.emb.cues[embK]) || [];
+  const embLoop = () => { clearInterval(embT); embT = 0; if (embK < 0) { embBox.textContent = ''; return; } let last = ''; embT = setInterval(() => { if (!st || !V) return; const t = V.currentTime - subOff, tx = embCues().filter(c => c.s <= t && t < c.e).map(c => c.t).join('\n'); if (tx !== last) { last = tx; embBox.textContent = tx; } }, 150); };
   const isAV = () => V !== NV;
   const ASP = [['Fit', 'contain'], ['Fill', 'fill'], ['Zoom', 'cover']];
   [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].forEach(s => spd.append(el('option', { value: s, selected: s === 1 }, s + '×')));
@@ -852,25 +883,39 @@ const Player = (() => {
     S.recent[st.movie.u] = { m: st.movie, ep: u, ts: Date.now() };
     save('prog'); save('done'); save('recent');
   };
+  // the libav-based modes have no AAC decoder: those tracks stay silent there
+  const noSound = t => !!AV && AV.strategy !== 'remux' && AV.strategy !== 'native' && /^aac$/i.test(t.codec || '');
   const trackName = t => { const l = (t.language || '').toLowerCase(); return (LANG[l] || (l && l !== 'und' ? l.toUpperCase() : 'Audio ' + (t.id + 1))) + ' (' + String(t.codec || '').toUpperCase() + (t.channels > 2 ? ' ' + t.channels + 'ch' : '') + ')'; };
 
   /* --- subtitles --- */
   const embeddedNative = () => [...NV.textTracks].filter(t => (!trackEl || t !== trackEl.track) && (t.kind === 'subtitles' || t.kind === 'captions'));
   function refreshEmbedded() {
     const keep = subSel.value;
-    [...subSel.options].filter(o => /^[ec]/.test(o.value)).forEach(o => o.remove());
-    if (isAV()) (AV.subtitleTracks || []).filter(t => !t.sidecarUrl).forEach(t => subSel.append(el('option', { value: 'c' + t.id }, 'Embedded: ' + (LANG[(t.language || '').toLowerCase()] || t.language || 'track ' + t.id))));
+    [...subSel.options].filter(o => /^[ecx]/.test(o.value)).forEach(o => o.remove());
+    if (isAV()) {
+      (AV.subtitleTracks || []).filter(t => !t.sidecarUrl).forEach(t => subSel.append(el('option', { value: 'c' + t.id }, 'Embedded: ' + (LANG[(t.language || '').toLowerCase()] || t.language || 'track ' + t.id))));
+      const em = st && st.emb ? st.emb.meta : [];
+      em.forEach((m, k) => { if (/^S_(HDMV|VOBSUB|DVBSUB)|pgs|dvd_sub|dvb_sub|hdmv/i.test(m.codec)) return;
+        subSel.append(el('option', { value: 'x' + k }, 'Embedded: ' + (LANG[m.lang] || m.lang || 'track ' + (k + 1)) + (m.name && !/^(english|eng)$/i.test(m.name) ? ' - ' + m.name.slice(0, 22) : '') + (m.forced ? ' (forced)' : ''))); });
+      if ([...subSel.options].some(o => o.value === keep)) subSel.value = keep;
+      if (st && !st.subTouched && !st.embAuto && S.subsOn && subSel.value === '') {
+        const k = em.findIndex(m => m.lang === 'en' || m.lang === 'eng') ;
+        const pick = em.findIndex(m => (m.lang === 'en' || m.lang === 'eng') && !m.forced && !/sdh|commentary/i.test(m.name));
+        const use = pick >= 0 ? pick : k;
+        if (use >= 0 && [...subSel.options].some(o => o.value === 'x' + use)) { st.embAuto = true; subSel.value = 'x' + use; applySub(); }
+      }
+    }
     else embeddedNative().forEach((t, i) => subSel.append(el('option', { value: 'e' + i }, 'Embedded: ' + (t.label || t.language || 'track ' + (i + 1)))));
-    if ([...subSel.options].some(o => o.value === keep)) subSel.value = keep;
+    if (!isAV() && [...subSel.options].some(o => o.value === keep)) subSel.value = keep;
     ccState();
   }
   function ccState() { $('#pCC').classList.toggle('on', subSel.value !== ''); }
   function setSubs() {
-    subSel.replaceChildren(el('option', { value: '' }, st.cands.length ? 'Subtitles: off' : 'Subtitles: none found'));
+    subSel.replaceChildren(el('option', { value: '' }, st.cands.length || (st.emb && st.emb.meta.length) ? 'Subtitles: off' : 'Subtitles: none found'));
     st.cands.forEach((s, i) => subSel.append(el('option', { value: i }, s.name.length > 34 ? s.name.slice(-34) : s.name)));
     const eng = st.cands.findIndex(s => /eng/i.test(s.name));
     subSel.value = S.subsOn && st.cands.length && st.cands.matched ? String(eng >= 0 ? eng : 0) : '';
-    applySub(); refreshEmbedded();
+    st.embAuto = false; applySub(); refreshEmbedded();
   }
   function clearTrack() {
     if (trackEl) { trackEl.remove(); trackEl = null; }
@@ -890,10 +935,11 @@ const Player = (() => {
   }
   async function applySub() {
     clearTrack(); cues = null; subOff = 0; ccState();
-    const val = subSel.value;
+    const val = subSel.value; embK = val.startsWith('x') ? +val.slice(1) : -1; embLoop();
     if (val !== '') lastSub = val;
     const emb = isAV() ? [] : embeddedNative();
-    if (val === '' || /^[ec]/.test(val)) {
+    if (val === '' || /^[ecx]/.test(val)) {
+      if (val.startsWith('x')) { ccState(); return; }
       if (isAV()) { try { await AV.setSubtitleTrack(val.startsWith('c') ? +val.slice(1) : null); } catch {} }
       else { const k = val.startsWith('e') ? +val.slice(1) : -1; emb.forEach((t, i) => { t.mode = i === k ? 'showing' : 'disabled'; }); }
       return;
@@ -907,19 +953,20 @@ const Player = (() => {
       subLabel = sb.name; showCues();
     } catch { msg('Could not load subtitles'); }
   }
-  const shiftSub = d => { if (!cues) return msg('Turn a subtitle on first'); subOff = Math.round((subOff + d) * 10) / 10; showCues(); msg('Subtitle delay ' + (subOff > 0 ? '+' : '') + subOff.toFixed(1) + ' s'); };
+  const shiftSub = d => { if (!cues && embK < 0) return msg('Turn a subtitle on first'); subOff = Math.round((subOff + d) * 10) / 10; if (cues) showCues(); msg('Subtitle delay ' + (subOff > 0 ? '+' : '') + subOff.toFixed(1) + ' s'); };
 
   /* --- audio --- */
   function refreshAudio() {
     if (!st) return;
     if (isAV()) {
       const a = AV.audioTracks || []; audioOk = a.length > 1;
-      audSel.replaceChildren(...(a.length ? a.map(t => el('option', { value: t.id }, trackName(t))) : [el('option', {}, 'Audio: default')]));
+      audSel.replaceChildren(...(a.length ? a.map(t => el('option', { value: t.id }, trackName(t) + (noSound(t) ? ' - no sound in this mode' : ''))) : [el('option', {}, 'Audio: default')]));
       if (a.length > 1 && !st.enSet) {
         st.enSet = true;
-        const en = a.find(t => /^en/i.test(t.language || ''));
-        if (en && en.id !== a[0].id) AV.setAudioTrack(en.id).catch(() => {});
-        st.audId = (en || a[0]).id;
+        const ok = a.filter(t => !noSound(t)), en = ok.find(t => /^en/i.test(t.language || '')) || ok[0] || a[0];
+        if (en.id !== a[0].id) AV.setAudioTrack(en.id).catch(() => {});
+        st.audId = en.id;
+        if (a.some(noSound) && !a.some(t => /^en/i.test(t.language || '') && !noSound(t))) toast('Some audio tracks cannot play in this mode. Tap Why no sound/subs? for details');
       }
       if (a.length > 1 && st.audId != null) audSel.value = String(st.audId);
       return;
@@ -959,10 +1006,20 @@ const Player = (() => {
       if (eng === 'compat') {
         msg('Loading compatibility player...');
         NV.pause(); NV.removeAttribute('src'); NV.load(); NV.style.display = 'none';
-        destroyAV(); await makeAV(); if (!st) { destroyAV(); swapping = false; return; }
+        destroyAV(); const metaP = Names.ext(cur().name) === 'mkv' ? mkvSubs(playable(url)) : Promise.resolve([]);
+        await makeAV(); if (!st) { destroyAV(); swapping = false; return; }
         wire(AV); V = AV;
+        const meta = await Promise.race([metaP, sleep(5000).then(() => [])]); if (!st) { destroyAV(); swapping = false; return; }
+        st.emb = { meta, cues: meta.map(() => []) }; const w = FR.contentWindow;
+        const dd = meta.map(() => new Set());
+        w.__avSub = (k, s0, e0, t) => { const c = st && st.emb && st.emb.cues[k]; if (!c) return; const m0 = meta[k], ass = m0 && /ASS|SSA/i.test(m0.codec); const key = Math.round(s0 * 100) + t; if (dd[k].has(key)) return; dd[k].add(key);
+          if (ass) { t = t.split(',').slice(8).join(',').replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim(); if (!t) return; }
+          c.push({ s: s0, e: e0, t: t.replace(/<[^>]+>/g, '').replace(/\r/g, '').trim() }); };
+        if (meta.length) w.__subTap = { nums: meta.map(m => m.num), scale: meta.scale || 1e6, emit: w.__avSub };
+        refreshEmbedded();
+        w.__avSubMeta = names => { if (st && st.emb && !st.emb.meta.length) { st.emb.meta = names.map(n => ({ lang: '', name: '', codec: n })); st.emb.cues = names.map(() => []); refreshEmbedded(); } };
         wd = setTimeout(() => { if (st && isAV() && !(V.currentTime > 0)) fail('timed out loading'); }, 40000);
-      } else { destroyAV(); V = NV; NV.style.display = ''; }
+      } else { destroyAV(); st.emb = null; V = NV; NV.style.display = ''; }
     } catch (e) { swapping = false; return fail('compatibility player did not load: ' + (e && e.message || e)); }
     V.volume = +vol.value / 100; V.playbackRate = +spd.value; applyFit();
     V.addEventListener('loadedmetadata', () => { if (at > 1) { V.currentTime = at; if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
@@ -982,8 +1039,8 @@ const Player = (() => {
   function showFail(why) {
     try { V.pause(); } catch {}
     try { const u = cur().url; gone(u).then(g => { if (g) libMissing(u); }); } catch {}
-    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url) }, 'Open in VLC / other app'), b2 = el('button', { onclick: switchServer }, 'Try another server');
-    msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b, ' ', b2)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
+    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url) }, 'Open in VLC / other app'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
+    msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
   function onerr(ev) {
     if (swapping || !st) return;
@@ -999,7 +1056,7 @@ const Player = (() => {
     if (!skipSave) saveProg(); st.idx = i; const v = cur();
     $('#pTitle').textContent = st.movie.t + (st.vids.length > 1 ? ' — ' + v.name : '');
     $('#pNext').style.display = st.vids.length > 1 ? '' : 'none';
-    st.cands = []; st.subTouched = false;
+    st.cands = []; st.subTouched = false; st.embAuto = false; embK = -1; embLoop();
     if (st.folder) subsFor(st.folder, v).then(c => { if (st && cur() === v) { st.cands = c; if (!st.subTouched) setSubs(); } }).catch(() => {});
     subSel.replaceChildren(el('option', { value: '' }, 'Subtitles: off')); audSel.replaceChildren(el('option', {}, 'Audio: default'));
     const p = S.prog[v.url]; let at = st.startAt; st.startAt = null; st.resumed = false;
@@ -1012,9 +1069,61 @@ const Player = (() => {
     load(o.idx);
     clearInterval(tick); tick = setInterval(saveProg, 5000);
   }
+  /* --- "why is there no video / sound / subtitles" report --- */
+  function diagData() {
+    const v = cur(), isa = isAV(), R = [], sec = (t, ok, lines) => R.push({ t, ok, lines });
+    const log = isa && FR ? ((() => { try { return FR.contentWindow.__log || []; } catch { return []; } })()) : [];
+    const mode = isa ? 'Compatibility player (' + (AV.strategy || '?') + ')' : 'Normal browser player';
+    const head = [v.name, 'Mode: ' + mode, 'Server: ' + host(v.url) + (mixed(v.url) ? ' (http server read through the proxy)' : ''), 'Played: ' + fmtTime(V.currentTime) + ' / ' + fmtTime(V.duration)];
+    // video
+    const vl = []; let vok = true;
+    if (isa) { const t = (AV.videoTracks || [])[0]; if (t) vl.push('Video: ' + String(t.codec).toUpperCase() + (t.width ? ' ' + t.width + 'x' + t.height : '')); if (!(V.currentTime > 0) && !V.paused) { vok = false; vl.push('Nothing has played yet. The file may be slow to start or unreadable.'); } }
+    else { vl.push('Picture: ' + (NV.videoWidth ? NV.videoWidth + 'x' + NV.videoHeight : 'none')); if (!NV.videoWidth && NV.currentTime > 0) { vok = false; vl.push('The browser plays the sound but cannot decode this video (probably HEVC/H.265 or an old codec). Switch the engine to Compatibility in the player menu, or use Open in app.'); } if (NV.error) { vok = false; vl.push('Browser error: ' + NV.error.message); } }
+    log.filter(x => /video|decoder|failed|codec/i.test(x)).slice(-3).forEach(x => vl.push('Engine: ' + x));
+    sec('Video', vok, vl);
+    // audio
+    const al = []; let aok = true;
+    if (isa) {
+      const at = AV.audioTracks || [], sel = at.find(t => String(t.id) === String(audSel.value)) || at[0];
+      if (!at.length) { aok = false; al.push('This file has no audio track the engine can read.'); }
+      at.forEach(t => al.push((t === sel ? '> ' : '  ') + trackName(t) + (noSound(t) ? '  [cannot be decoded in this mode]' : '')));
+      if (sel && noSound(sel)) { aok = false; al.push('The selected track is AAC. Compatibility mode (libav) has no AAC decoder, so it stays silent. Pick another audio track, or use the Normal engine / Open in app.'); }
+      log.filter(x => /audio/i.test(x)).slice(-3).forEach(x => { aok = false; al.push('Engine: ' + x); });
+      if (V.muted || V.volume === 0) { aok = false; al.push('Player volume is muted or 0.'); }
+    } else {
+      al.push('Sound decoded by browser: ' + (NV.webkitAudioDecodedByteCount > 0 ? 'yes' : 'no'));
+      if (NV.currentTime > 2 && NV.webkitAudioDecodedByteCount === 0) { aok = false; al.push('The browser cannot decode this audio (AC3, E-AC3, DTS and TrueHD are usually not supported). Compatibility mode decodes them in software: pick it in the engine menu.'); }
+      if (NV.muted || NV.volume === 0) { aok = false; al.push('Player volume is muted or 0.'); }
+    }
+    sec('Audio', aok, al);
+    // subtitles
+    const sl = []; let sok = true, f = st.folder;
+    const em = st.emb ? st.emb.meta : [];
+    sl.push('Subtitle files for this video: ' + st.cands.length + (f ? ' (folder holds ' + f.subs.length + ' subtitle files in total)' : ''));
+    if (f && f.subs.length && !st.cands.length) { sok = false; sl.push('The folder has subtitle files but none belong to this video (names or episode numbers differ): ' + f.subs.slice(0, 3).map(x => x.name).join(', ') + (f.subs.length > 3 ? ' ...' : '')); }
+    if (f && !f.subs.length && !f.nested.length) sl.push('The server folder has no subtitle files (no Subs folder, no .srt/.vtt/.ass).');
+    em.forEach((m, k) => { const n = st.emb.cues[k].length, img = /^S_(HDMV|VOBSUB|DVBSUB)|pgs|dvd_sub|dvb_sub|hdmv/i.test(m.codec);
+      sl.push('Embedded ' + (LANG[m.lang] || m.lang || 'track ' + (k + 1)) + ' (' + String(m.codec).replace('S_TEXT/', '') + '): ' + (img ? 'picture-based, browsers cannot show it (use VLC)' : n + ' lines read so far'));
+      if (img) sok = false; });
+    if (isa && !em.length && !st.cands.length) sl.push('No embedded subtitles found in the first part of the file.');
+    if (!isa) { const n = embeddedNative().length; sl.push('Embedded tracks the browser exposes: ' + n); if (!n && !st.cands.length) sl.push('MP4/WebM files in the normal player show only tracks the browser can read. Pick Compatibility mode to scan the file.'); }
+    if (embK >= 0 && !embCues().length && V.currentTime > 20) { sok = false; sl.push('The selected embedded track has no lines yet. Embedded lines are read while the video plays; if it stays empty the track may be image-based or empty.'); }
+    const sv = subSel.value; sl.push('Showing: ' + (sv === '' ? 'nothing (subtitles off)' : subSel.selectedOptions[0].textContent));
+    sec('Subtitles', sok, sl);
+    return { head, R, log };
+  }
+  function showDiag() {
+    if (!st) return; const d = diagData();
+    const text = d.head.join('\n') + '\n\n' + d.R.map(r => (r.ok ? '[ok] ' : '[problem] ') + r.t + '\n' + r.lines.join('\n')).join('\n\n') + (d.log.length ? '\n\nEngine log:\n' + d.log.slice(-8).join('\n') : '');
+    const box = el('div', { class: 'box', style: 'max-width:620px;max-height:80vh;overflow:auto' }, el('h3', { style: 'margin-top:0' }, 'Why no sound / video / subtitles?'),
+      el('div', { class: 'mu', style: 'margin-bottom:10px;word-break:break-all' }, d.head.map(x => el('div', {}, x))),
+      ...d.R.map(r => el('div', { class: 'set' }, el('b', { style: 'color:' + (r.ok ? '#6c6' : '#f77') }, (r.ok ? 'OK  ' : 'PROBLEM  ') + r.t), el('div', { style: 'white-space:pre-wrap;font-size:13px;margin-top:4px' }, r.lines.join('\n')))),
+      el('div', { class: 'btns', style: 'margin-top:10px' }, el('button', { onclick: () => navigator.clipboard.writeText(text).then(() => toast('Report copied'), () => prompt('Copy:', text)) }, 'Copy report'), el('button', { class: 'pri', onclick: () => m.remove() }, 'Close')));
+    const m = el('div', { class: 'modal', style: 'z-index:300', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
+  }
   function teardown() {
     if (!st) return;
-    saveProg(); clearInterval(tick); clearTimeout(wd); clearTimeout(silentT); hideMsg();
+    saveProg(); clearInterval(tick); clearInterval(embT); embK = -1; embBox.textContent = ''; clearTimeout(wd); clearTimeout(silentT); hideMsg();
     st = null; swapping = true;
     try { V.pause(); NV.pause(); } catch {}
     destroyAV(); V = NV; NV.style.display = ''; NV.removeAttribute('src'); NV.load();
@@ -1084,7 +1193,7 @@ const Player = (() => {
   };
   $('#pTools').onclick = () => { panel.classList.toggle('open'); $('#pTools').classList.toggle('on', panel.classList.contains('open')); wake(); };
   $('#pSM').onclick = () => shiftSub(-0.5); $('#pSP').onclick = () => shiftSub(0.5);
-  $('#pSz').onclick = () => { cueSz = (cueSz + 1) % 4; const z = [100, 130, 170, 220][cueSz]; V.style.setProperty('--cue', z + '%'); msg('Subtitle size ' + z + '%'); };
+  $('#pSz').onclick = () => { cueSz = (cueSz + 1) % 4; const z = [100, 130, 170, 220][cueSz]; V.style.setProperty('--cue', z + '%'); embBox.style.setProperty('--cs', z / 100); msg('Subtitle size ' + z + '%'); };
   $('#pSF').onclick = () => $('#subFile').click();
   $('#subFile').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f || !st) return;
@@ -1097,6 +1206,7 @@ const Player = (() => {
   $('#pUnlock').onclick = e => { e.stopPropagation(); P.classList.remove('locked'); $('#pUnlock').classList.remove('vis'); wake(); };
   P.addEventListener('click', e => { if (locked() && e.target.id !== 'pUnlock') showUnlock(); });
   $('#pExt').onclick = () => openExternal(cur().url);
+  $('#pDiag').onclick = () => { closePanel(); showDiag(); };
   $('#pShare').onclick = () => { const u = cur().url; navigator.share ? navigator.share({ title: st.movie.t, url: u }).catch(() => {}) : navigator.clipboard.writeText(u).then(() => toast('Link copied')); };
   $('#pPip').onclick = () => { const e = isAV() ? (AV.videoElement || AV) : NV; document.pictureInPictureElement ? document.exitPictureInPicture() : e.requestPictureInPicture && e.requestPictureInPicture().catch(() => msg('Picture in picture is not available here')); };
   $('#pFs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : (P.requestFullscreen ? P.requestFullscreen() : NV.webkitEnterFullscreen && NV.webkitEnterFullscreen());
@@ -1114,7 +1224,7 @@ const Player = (() => {
     wake();
   });
   window.addEventListener('beforeunload', saveProg);
-  return { open, teardown, isOpen: () => !!st };
+  return { open, teardown, isOpen: () => !!st, diag: showDiag };
 })();
 
 /* ---------- start ---------- */
