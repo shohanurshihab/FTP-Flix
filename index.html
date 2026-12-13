@@ -408,8 +408,10 @@ async function mp4Subs(url) {
       const meta = { lang, name: '', codec: 'tx3g', def: false, forced: false };
       meta.load = async () => { // text samples are tiny: neighbours are merged into one request, a few requests run at once
         const live = smp.filter(x => x.z > 2).sort((p, q) => p.o - q.o), grp = []; for (const x of live) { const g = grp[grp.length - 1]; if (g && x.o - (g.end) < 2048 && g.end - g.start < 1 << 20) { g.items.push(x); g.end = x.o + x.z; } else grp.push({ start: x.o, end: x.o + x.z, items: [x] }); }
-        const cues = []; let gi = 0;
-        await Promise.all(Array.from({ length: 6 }, async () => { while (gi < grp.length) { const g = grp[gi++]; let buf; try { buf = await get(g.start, g.end - 1); } catch { continue; }
+        const cues = []; let gi = 0; const stat = meta.stat = { samples: live.length, requests: grp.length, failed: 0, err: '' };
+        await Promise.all(Array.from({ length: 4 }, async () => { while (gi < grp.length) { const g = grp[gi++]; let buf;
+          for (let tr = 0; tr < 4 && !buf; tr++) { try { buf = await get(g.start, g.end - 1); } catch (e) { stat.err = String(e && e.message || e).slice(0, 80); await sleep(300 * (tr + 1)); } }
+          if (!buf) { stat.failed++; continue; }
           for (const x of g.items) { const d = buf.subarray(x.o - g.start, x.o - g.start + x.z), n = (d[0] << 8) | d[1]; if (!n || n + 2 > d.length) continue; const t = new TextDecoder().decode(d.subarray(2, 2 + n)).replace(/\r/g, '').trim(); if (t) cues.push({ s: x.s, e: x.e > x.s ? x.e : x.s + 3, t }); } } }));
         return cues.sort((p, q) => p.s - q.s); };
       out.push(meta); }
@@ -912,6 +914,8 @@ function openExternal(url) {
     el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
 }
 const LANG = { en: 'English', eng: 'English', hi: 'Hindi', hin: 'Hindi', bn: 'Bengali', ben: 'Bengali', ta: 'Tamil', tam: 'Tamil', te: 'Telugu', tel: 'Telugu', ja: 'Japanese', jpn: 'Japanese', ko: 'Korean', kor: 'Korean', es: 'Spanish', spa: 'Spanish', fr: 'French', fra: 'French', fre: 'French', de: 'German', deu: 'German', ger: 'German', ru: 'Russian', rus: 'Russian', ar: 'Arabic', ara: 'Arabic', zh: 'Chinese', zho: 'Chinese', chi: 'Chinese', tr: 'Turkish', tur: 'Turkish', ur: 'Urdu', urd: 'Urdu' };
+Object.assign(LANG, { it: 'Italian', ita: 'Italian', fr: 'French', fra: 'French', fre: 'French', de: 'German', deu: 'German', ger: 'German', pt: 'Portuguese', por: 'Portuguese', ru: 'Russian', rus: 'Russian', tr: 'Turkish', tur: 'Turkish', ar: 'Arabic', ara: 'Arabic', zh: 'Chinese', zho: 'Chinese', chi: 'Chinese', nl: 'Dutch', nld: 'Dutch', dut: 'Dutch', pl: 'Polish', pol: 'Polish', sv: 'Swedish', swe: 'Swedish', no: 'Norwegian', nor: 'Norwegian', da: 'Danish', dan: 'Danish', fi: 'Finnish', fin: 'Finnish', el: 'Greek', ell: 'Greek', gre: 'Greek', he: 'Hebrew', heb: 'Hebrew', th: 'Thai', tha: 'Thai', vi: 'Vietnamese', vie: 'Vietnamese', id: 'Indonesian', ind: 'Indonesian', ms: 'Malay', msa: 'Malay', may: 'Malay', ur: 'Urdu', urd: 'Urdu', fa: 'Persian', fas: 'Persian', per: 'Persian', uk: 'Ukrainian', ukr: 'Ukrainian', cs: 'Czech', ces: 'Czech', cze: 'Czech', hu: 'Hungarian', hun: 'Hungarian', ro: 'Romanian', ron: 'Romanian', rum: 'Romanian', bg: 'Bulgarian', bul: 'Bulgarian', hr: 'Croatian', hrv: 'Croatian', sr: 'Serbian', srp: 'Serbian', es: 'Spanish', spa: 'Spanish', mr: 'Marathi', mar: 'Marathi', ml: 'Malayalam', mal: 'Malayalam', kn: 'Kannada', kan: 'Kannada', pa: 'Punjabi', pan: 'Punjabi', ne: 'Nepali', nep: 'Nepali', si: 'Sinhala', sin: 'Sinhala', und: '' });
+
 const COMPAT_EXT = new Set(['mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'm2ts', 'mts', 'vob', 'divx', 'rmvb', 'rm', 'asf']);
 
 /* ---------- player ---------- */
@@ -995,7 +999,7 @@ const Player = (() => {
     const emb = isAV() ? [] : embeddedNative();
     if (val === '' || /^[ecx]/.test(val)) {
       if (val.startsWith('x')) { const k = embK, m = st.emb && st.emb.meta[k];
-        if (m && m.load && !m.loaded) { m.loaded = true; toast('Loading subtitles...'); m.load().then(c => { if (st && st.emb) st.emb.cues[k] = c; if (!c.length) toast('This subtitle track is empty'); }).catch(() => { m.loaded = false; toast('Could not read the subtitles'); }); }
+        if (m && m.load && !m.loaded) { m.loaded = true; toast('Loading subtitles...'); m.load().then(c => { if (st && st.emb) st.emb.cues[k] = c; if (!c.length) toast(m.stat && m.stat.failed ? 'The server refused the subtitle requests (' + m.stat.failed + ' failed). See Why no sound/subs?' : 'This subtitle track is empty'); }).catch(() => { m.loaded = false; toast('Could not read the subtitles'); }); }
         ccState(); return; }
       if (isAV()) { try { await AV.setSubtitleTrack(val.startsWith('c') ? +val.slice(1) : null); } catch {} }
       else { const k = val.startsWith('e') ? +val.slice(1) : -1; emb.forEach((t, i) => { t.mode = i === k ? 'showing' : 'disabled'; }); }
@@ -1164,7 +1168,7 @@ const Player = (() => {
     if (f && f.subs.length && !st.cands.length) { sok = false; sl.push('The folder has subtitle files but none belong to this video (names or episode numbers differ): ' + f.subs.slice(0, 3).map(x => x.name).join(', ') + (f.subs.length > 3 ? ' ...' : '')); }
     if (f && !f.subs.length && !f.nested.length) sl.push('The server folder has no subtitle files (no Subs folder, no .srt/.vtt/.ass).');
     em.forEach((m, k) => { const n = st.emb.cues[k].length, img = /^S_(HDMV|VOBSUB|DVBSUB)|pgs|dvd_sub|dvb_sub|hdmv/i.test(m.codec);
-      sl.push('Embedded ' + (LANG[m.lang] || m.lang || 'track ' + (k + 1)) + ' (' + String(m.codec).replace('S_TEXT/', '') + '): ' + (img ? 'picture-based, browsers cannot show it (use VLC)' : n + ' lines read so far'));
+      sl.push('Embedded ' + (LANG[m.lang] || m.lang || 'track ' + (k + 1)) + ' (' + String(m.codec).replace('S_TEXT/', '') + '): ' + (img ? 'picture-based, browsers cannot show it (use VLC)' : n + ' lines read so far' + (m.load ? (m.loaded ? '' : ' (not loaded: pick it in the subtitle menu)') + (m.stat ? ' [' + m.stat.samples + ' samples in ' + m.stat.requests + ' requests, ' + m.stat.failed + ' failed' + (m.stat.err ? ', last error: ' + m.stat.err : '') + ']' : '') : '')));
       if (img) sok = false; });
     if (isa && !em.length && !st.cands.length) sl.push('No embedded subtitles found in the first part of the file.');
     if (!isa) { const n = embeddedNative().length; sl.push('Embedded tracks the browser exposes: ' + n); if (!n && !st.cands.length) sl.push('MP4/WebM files in the normal player show only tracks the browser can read. Pick Compatibility mode to scan the file.'); }
