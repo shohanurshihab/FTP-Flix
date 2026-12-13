@@ -29856,10 +29856,20 @@ async function loadVariantInner(variant, wantThreads) {
   }
   let mod;
   try {
-    const imported = await import(
-      /* @vite-ignore */
-      variantUrl
-    );
+    let imported;
+    try {
+      imported = await import(
+        /* @vite-ignore */
+        variantUrl
+      );
+    } catch (e1) {
+      // a stale or half-cached copy of the loader can fail to evaluate: ask for a fresh one once
+      console.warn("[avbridge] first import failed, retrying with a fresh copy:", e1 && (e1.stack || e1.message || e1));
+      imported = await import(
+        /* @vite-ignore */
+        variantUrl + "?r=" + Date.now()
+      );
+    }
     if (!imported || typeof imported.LibAV !== "function") {
       throw new Error(`module at ${variantUrl} did not export LibAV`);
     }

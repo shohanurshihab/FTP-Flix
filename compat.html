@@ -58,8 +58,10 @@ function makeTap(cfg) {
     buf = p < b.length ? b.slice(p) : new Uint8Array(0);
   };
 }
+window.addEventListener('error', e => window.__log.push('window error: ' + e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
+window.addEventListener('unhandledrejection', e => window.__log.push('unhandled: ' + String(e.reason && (e.reason.stack || e.reason.message) || e.reason).slice(0, 1500)));
 // the engine's warnings/errors are kept so the player can explain what went wrong ("Why no sound?")
 window.__log = [];
-for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { try { window.__log.push(a.map(x => x && x.message ? x.message : String(x)).join(' ').slice(0, 300)); if (window.__log.length > 60) window.__log.shift(); } catch {} o(...a); }; }
+for (const k of ['warn', 'error']) { const o = console[k].bind(console); console[k] = (...a) => { try { window.__log.push(a.map(x => x && x.message ? x.message : String(x)).join(' ').slice(0, 1500)); if (window.__log.length > 60) window.__log.shift(); } catch {} o(...a); }; }
 window.ready = import('./element-browser.js');
 </script>
