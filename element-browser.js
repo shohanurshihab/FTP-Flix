@@ -29882,7 +29882,18 @@ async function loadVariantInner(variant, wantThreads) {
     );
   }
   try {
-    const inst = await mod.LibAV(buildOpts(base, wantThreads));
+    // the decoder (7 MB) is kept in the browser's cache storage and handed over as a blob: later plays skip the download
+    let wasmurl;
+    if (!wantThreads && globalThis.caches) {
+      try {
+        const u = `${base}/libav-6.8.8.0-${variant}.wasm.wasm`, c = await caches.open("ftpflix-libav-v1");
+        let hit = await c.match(u);
+        if (!hit) { const r = await fetch(u); if (r.ok && r.status === 200) { await c.put(u, r.clone()); hit = r; } }
+        if (hit) wasmurl = URL.createObjectURL(new Blob([await hit.arrayBuffer()], { type: "application/wasm" }));
+      } catch {
+      }
+    }
+    const inst = await mod.LibAV({ ...buildOpts(base, wantThreads), ...wasmurl ? { wasmurl } : {} });
     await silenceLibavLogs(inst);
     return inst;
   } catch (err) {
@@ -33024,7 +33035,9 @@ var AudioOutput = class {
       if (this.firstAudibleCtxStart < 0) {
         return this.mediaTimeOfAnchor;
       }
-      return this.mediaTimeOfAnchor + (this.ctx.currentTime - this.ctxTimeAtAnchor) * this._rate;
+      // the picture follows what is actually heard: subtract the device's output delay (Bluetooth, TV, Dolby drivers) and the user's sync setting
+      const lat = Math.min(0.6, this.ctx.outputLatency || 0) + (globalThis.__avSync || 0);
+      return this.mediaTimeOfAnchor + (this.ctx.currentTime - lat - this.ctxTimeAtAnchor) * this._rate;
     }
     return this.mediaTimeOfAnchor;
   }
@@ -33443,10 +33456,8 @@ function __subPump(sub, packets) {
       try {
         const start = packetPtsSec(p, s.tb); if (start == null || !p.data) continue;
         const dur = ((p.durationhi ?? 0) * 4294967296 + (p.duration ?? 0)) * s.tb[0] / s.tb[1];
-        let t = new TextDecoder("utf-8").decode(p.data);
-        if (s.name === "ass" || s.name === "ssa") t = t.split(",").slice(8).join(",");
-        t = t.replace(/\{[^}]*\}/g, "").replace(/\\[Nn]/g, "\n").replace(/\\h/g, " ").replace(/\r/g, "").trim();
-        if (!t) continue;
+        const t = new TextDecoder("utf-8").decode(p.data);
+        if (!t.trim()) continue;
         const key = Math.round(start * 100) + t;
         if (s.seen.has(key)) continue; s.seen.add(key);
         globalThis.__avSub(k, start, dur > 0 && dur < 60 ? start + dur : start + 4, t);

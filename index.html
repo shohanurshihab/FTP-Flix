@@ -142,7 +142,7 @@ h2{margin:26px 0 10px;font-size:18px}
         <button id="pSM" title="Subtitles earlier (-0.5 s)">Sub -0.5</button><button id="pSP" title="Subtitles later (+0.5 s)">Sub +0.5</button>
         <button id="pSz" title="Subtitle size">Aa</button><button id="pSF" title="Load a subtitle file from your device">+ Sub file</button>
         <input type="file" id="subFile" accept=".srt,.vtt,.ass,.ssa" hidden></div>
-      <div class="grp"><label>Audio</label><select id="pAud" title="Audio track"></select></div>
+      <div class="grp"><label>Audio</label><select id="pAud" title="Audio track"></select><button id="pAM" title="Sound comes too early? Show the picture earlier (-50 ms)">Picture -50ms</button><button id="pAP" title="Sound comes too late? Show the picture later (+50 ms)">Picture +50ms</button></div>
       <div class="grp"><label>Engine</label><select id="pEng" title="Auto tries the normal player first, then compatibility mode"><option value="auto">Auto</option><option value="native">Normal (fast)</option><option value="compat">Compatible (any codec)</option></select></div>
       <div class="grp"><label>Speed</label><select id="pSpd" title="Speed"></select></div>
       <div class="grp"><label>Picture</label><button id="pAsp" title="Aspect: Fit / Fill / Zoom">Fit</button><button id="pPip" title="Picture in picture">PiP</button></div>
@@ -232,6 +232,7 @@ const S = {
   proxyVideo: LS.get('proxyVideo', false),
   autoIndex: LS.get('autoIndex', true),
   subsOn: LS.get('subsOn', true),
+  avSync: LS.get('avSync', 0),
   items: [],
   indexing: null,
 };
@@ -1026,6 +1027,7 @@ const Player = (() => {
       subLabel = sb.name; showCues();
     } catch { msg('Could not load subtitles'); }
   }
+  const applySync = () => { try { if (FR && FR.contentWindow) FR.contentWindow.__avSync = S.avSync || 0; } catch {} };
   const shiftSub = d => { if (!cues && embK < 0) return msg('Turn a subtitle on first'); subOff = Math.round((subOff + d) * 10) / 10; if (cues) showCues(); msg('Subtitle delay ' + (subOff > 0 ? '+' : '') + subOff.toFixed(1) + ' s'); };
 
   /* --- audio --- */
@@ -1085,10 +1087,14 @@ const Player = (() => {
         wire(AV); V = AV;
         const meta = await Promise.race([metaP, sleep(5000).then(() => [])]); if (!st) { destroyAV(); swapping = false; return; }
         st.emb = !meta.length && st.mp4 ? st.mp4 : { meta, cues: meta.map(() => []) }; const w = FR.contentWindow;
+        applySync(); w.__avSubLibav = true;
         const dd = meta.map(() => new Set());
-        w.__avSub = (k, s0, e0, t) => { const c = st && st.emb && st.emb.cues[k]; if (!c) return; const m0 = meta[k], ass = m0 && /ASS|SSA/i.test(m0.codec); const key = Math.round(s0 * 100) + t; if (dd[k].has(key)) return; dd[k].add(key);
-          if (ass) { t = t.split(',').slice(8).join(',').replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim(); if (!t) return; }
-          c.push({ s: s0, e: e0, t: t.replace(/<[^>]+>/g, '').replace(/\r/g, '').trim() }); };
+        w.__avSub = (k, s0, e0, t) => { // fed by two readers (the download tap and the decoder's demuxer): equal lines are dropped
+          const c = st && st.emb && st.emb.cues[k]; if (!c) return; const m0 = st.emb.meta[k], ass = m0 && /ASS|SSA/i.test(m0.codec);
+          if (ass) t = t.split(',').slice(8).join(',').replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ');
+          t = t.replace(/<[^>]+>/g, '').replace(/\r/g, '').trim(); if (!t) return;
+          for (let i = c.length - 1, n = 0; i >= 0 && n < 80; i--, n++) if (c[i].t === t && Math.abs(c[i].s - s0) < 0.2) return;
+          c.push({ s: s0, e: e0, t }); };
         if (meta.length) w.__subTap = { nums: meta.map(m => m.num), scale: meta.scale || 1e6, emit: w.__avSub };
         refreshEmbedded();
         w.__avSubMeta = names => { if (st && st.emb && !st.emb.meta.length) { st.emb.meta = names.map(n => ({ lang: '', name: '', codec: n })); st.emb.cues = names.map(() => []); refreshEmbedded(); } };
@@ -1269,6 +1275,8 @@ const Player = (() => {
     applySub();
   };
   $('#pTools').onclick = () => { panel.classList.toggle('open'); $('#pTools').classList.toggle('on', panel.classList.contains('open')); wake(); };
+  const shiftAV = d => { S.avSync = Math.round(((S.avSync || 0) + d) * 100) / 100; save('avSync'); applySync(); msg('Picture ' + (S.avSync > 0 ? 'later +' : S.avSync < 0 ? 'earlier ' : 'in sync ') + Math.round(S.avSync * 1000) + ' ms' + (isAV() ? '' : ' (compatibility player only)')); };
+  $('#pAM').onclick = () => shiftAV(-0.05); $('#pAP').onclick = () => shiftAV(0.05);
   $('#pSM').onclick = () => shiftSub(-0.5); $('#pSP').onclick = () => shiftSub(0.5);
   $('#pSz').onclick = () => { cueSz = (cueSz + 1) % 4; const z = [100, 130, 170, 220][cueSz]; V.style.setProperty('--cue', z + '%'); embBox.style.setProperty('--cs', z / 100); msg('Subtitle size ' + z + '%'); };
   $('#pSF').onclick = () => $('#subFile').click();
@@ -1301,12 +1309,14 @@ const Player = (() => {
     wake();
   });
   window.addEventListener('beforeunload', saveProg);
-  return { open, teardown, isOpen: () => !!st, diag: showDiag };
+  return { open, teardown, isOpen: () => !!st, diag: showDiag, __c: () => st && st.emb ? st.emb.cues.map(c => c.length).join(',') : '' };
 })();
 
 /* ---------- start ---------- */
 (async () => {
   await loadIndex(); try { history.replaceState({ view }, ''); } catch {} render();
+  // warm the decoder (7 MB) in the background so the first MKV/E-AC3 play does not wait for the download
+  if (window.caches && location.protocol !== 'file:') setTimeout(() => caches.open('ftpflix-libav-v1').then(async c => { const u = new URL('libav-6.8.8.0-avbridge.wasm.wasm', location.href).href; if (!(await c.match(u))) { const r = await fetch(u); if (r.ok && r.status === 200) await c.put(u, r); } }).catch(() => {}), 6000);
   idb.keys().then(ks => ks.filter(k => typeof k === 'string' && k.startsWith('dir:')).forEach(async k => { const p = await idb.get(k); if (!p || Date.now() - p.t > 864e5) idb.del(k); })); // drop old folder cache
   if (!S.items.length && S.sources.length) crawl();
   const DAY = 864e5, maybeReindex = () => { if (S.autoIndex && !S.indexing && S.sources.length && S.items.length && !Player.isOpen() && Date.now() - LS.get('lastscanAt', 0) > DAY) crawl(); };

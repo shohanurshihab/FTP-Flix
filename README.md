@@ -10,6 +10,9 @@ Live site (after enabling GitHub Pages): https://shohanurshihab.github.io/FTP-Fl
 - MP4 subtitles (tx3g / mov_text) are read from the file's sample table and shown in the overlay; MP4 audio names come from the file's language tags (not "SoundHandler"); MP4s with several audio tracks switch to the compatibility player so tracks can be chosen
 - Continue opens the exact episode and second where you stopped (no season/episode picking)
 - Settings > Reset server data: deletes the search index, folder caches and scan log; keeps servers, CORS proxy, TMDB key and cache, settings, My List and history
+- The 7 MB decoder is cached in the browser (Cache Storage) and pre-loaded in the background, so MKV/E-AC3 files start fast after the first time
+- Embedded MKV subtitles are collected from both the download stream and the decoder's demuxer (complete in compatibility mode)
+- Picture -50ms / +50ms buttons fix audio/video sync in compatibility mode; the picture also follows the device's audio output delay automatically
 - Servers tab (next to Library): every server with its own indexed titles, search, Movies/Shows filter
 - Plain http:// servers: added by address (scheme optional), read and played through the CORS proxy on the https site
 - Subtitles: only the ones that belong to the playing file or episode (same name or SxE number); reads Subs / Subtitles / English / Eng Subs folders, including per-episode folders inside them
