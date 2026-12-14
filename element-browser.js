@@ -30888,17 +30888,18 @@ function laFrameToVideoFrame$1(frame, opts = {}) {
       const plane = frame.data[p];
       layout.push({
         offset: size,
-        stride: plane[0].length
+        stride: plane[0].byteLength
       });
-      size += plane.length * plane[0].length;
+      size += plane.length * plane[0].byteLength;
     }
     data = new Uint8Array(size);
     let offset = 0;
     for (let p = 0; p < frame.data.length; p++) {
       const plane = frame.data[p];
-      const linesize = plane[0].length;
+      const linesize = plane[0].byteLength;
       for (let y = 0; y < plane.length; y++) {
-        data.set(plane[y], offset);
+        const row = plane[y];
+        data.set(new Uint8Array(row.buffer, row.byteOffset, row.byteLength), offset);
         offset += linesize;
       }
     }
@@ -30924,8 +30925,27 @@ function laFrameToVideoFrame$1(frame, opts = {}) {
     case 28:
       format = "BGRA";
       break;
+    case 12:
+      format = "I420";
+      break;
+    case 13:
+      format = "I422";
+      break;
+    case 14:
+    case 5:
+      format = "I444";
+      break;
+    case 62:
+      format = "I420P10";
+      break;
+    case 64:
+      format = "I422P10";
+      break;
+    case 68:
+      format = "I444P10";
+      break;
     default:
-      throw new Error("Unsupported pixel format");
+      throw new Error("Unsupported pixel format " + frame.format);
   }
   return new VF(data, {
     format,
@@ -34816,8 +34836,8 @@ async function loadBridge2() {
 
 // src/strategies/fallback/index.ts
 init_debug();
-var READY_AUDIO_BUFFER_SECONDS2 = 0.04;
-var READY_TIMEOUT_SECONDS2 = 3;
+var READY_AUDIO_BUFFER_SECONDS2 = 0.25;
+var READY_TIMEOUT_SECONDS2 = 4;
 async function createFallbackSession(ctx, target, transport) {
   const { normalizeSource: normalizeSource2 } = await Promise.resolve().then(() => (init_source(), source_exports));
   const source = await normalizeSource2(ctx.source);
@@ -34919,7 +34939,7 @@ async function createFallbackSession(ctx, target, transport) {
         );
         return;
       }
-      if (hasFrames && firstFrameAtMs > 0 && nowMs - firstFrameAtMs >= 500) {
+      if (hasFrames && firstFrameAtMs > 0 && nowMs - firstFrameAtMs >= 2500) {
         dbg.info(
           "cold-start",
           `gate released on video-only grace at ${(nowMs - start).toFixed(0)}ms (frames=${renderer.queueDepth()}, audio=${(audioAhead * 1e3).toFixed(0)}ms \u2014 demuxer hasn't delivered audio packets yet, starting anyway and letting the audio scheduler catch up at its media-time anchor)`
