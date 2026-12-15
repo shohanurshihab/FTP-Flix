@@ -19,6 +19,9 @@ native `<video>` -> `remux` (mediabunny to MSE; H.264+AAC MKV) -> `hybrid` (WebC
 5. Cold-start gate `waitForBuffer()`: now waits for 250 ms of audio (was 40 ms) and only releases on "video-only grace" after 2.5 s (was 0.5 s); overall timeout 4 s. Reason: video started before audio had arrived, so audio ran about 1 s late until it caught up. Pre-buffering is the fix; the manual sync buttons remain.
 6. `laFrameToVideoFrame`: handles more pixel formats (yuvj420/422/444, yuv444p, 10-bit 4:2:0/4:2:2/4:4:4) and copies high-bit-depth planes by bytes. Unknown formats now throw `Unsupported pixel format <id>` so the id is visible in the engine log. (Cause of the "Record of Ragnarok" log spam; could not reproduce a failing file locally, so the exact format of that file is unconfirmed. If it still fails, the number in the log says which format to add.)
 
+## Read-ahead (compat.html)
+The engine reads big files in sequential 256 KB Range requests, one at a time, so on servers with latency throughput = 256 KB / latency; high-bitrate files starved (audio first, long startup desync). `compat.html` now wraps `fetch` with a block cache: 2 MB blocks, 5 fetched ahead in parallel, 24 kept; small Range requests are served from memory, open-ended / large requests and servers without Range pass through. Test: `beepbig.mkv` (720p 6 Mbps, 5.1 E-AC3, beep + flash every 3 s) on a server with 300 ms latency and 2.5 MB/s: before 1 of 6 beeps heard, after 6 of 6 in sync.
+
 ## Subtitles
 - External: `folder()` lists nested Subs dirs; `subsFor()` matches by file prefix or SxE key; English first, max 20.
 - Embedded MKV: `mkvSubs()` reads Tracks header; remux path parsed by tap in compat.html, hybrid path by the libav pump. MP4 tx3g: `mp4Subs()` (Range reads of samples). Shown in own overlay `#embSub`.

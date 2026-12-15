@@ -5,11 +5,43 @@
 <script>
 // use the parent page's patched fetch (adds a Content-Range header that some CORS extensions hide)
 // the response is rebuilt inside this frame: chunks from the parent's realm fail the `instanceof Uint8Array` checks of the engine
-try { if (parent !== window && parent.fetch) { const pf = parent.fetch; window.fetch = async (...a) => {
-  const r = await pf(...a); if (!r.body || r.status === 204) return r;
-  const rd = r.body.getReader(), tap = window.__subTap ? makeTap(window.__subTap) : null;
-  return new Response(new ReadableStream({ async pull(c) { const x = await rd.read(); if (x.done) c.close(); else { const u = new Uint8Array(x.value); if (tap) try { tap(u); } catch {} c.enqueue(u); } }, cancel() { return rd.cancel(); } }), { status: r.status, statusText: r.statusText, headers: [...r.headers] });
-}; } } catch (e) {}
+try { if (parent !== window && parent.fetch) { const pf = parent.fetch;
+  const mk = (r, tap) => { const rd = r.body.getReader();
+    return new Response(new ReadableStream({ async pull(c) { const x = await rd.read(); if (x.done) c.close(); else { const u = new Uint8Array(x.value); if (tap) try { tap(u); } catch {} c.enqueue(u); } }, cancel() { return rd.cancel(); } }), { status: r.status, statusText: r.statusText, headers: r.headers }); };
+  const base = async (...a) => { const r = await pf(...a); if (!r.body || r.status === 204) return r; return mk(r, window.__subTap ? makeTap(window.__subTap) : null); };
+  // ---- read-ahead: the engine reads big files in small sequential pieces, one request at a time. Every request pays the server latency, so
+  // high-bitrate files starve (audio first). Here the file is fetched in 2 MB blocks, several in parallel, and the engine is served from memory.
+  const BS = 2 << 20, DEPTH = 5, KEEP = 24, files = new Map();
+  const fileOf = u => files.get(u) || (files.set(u, { b: new Map(), total: null, last: -1, off: false }), files.get(u));
+  const block = (u, f, i) => { let p = f.b.get(i); if (p) return p;
+    p = (async () => { const r = await pf(u, { headers: { Range: 'bytes=' + i * BS + '-' + ((i + 1) * BS - 1) } });
+      if (r.status !== 206) { f.off = true; throw new Error('no range'); }
+      const cr = /\/(\d+)\s*$/.exec(r.headers.get('content-range') || ''); if (cr) f.total = +cr[1];
+      const u8 = new Uint8Array(await r.arrayBuffer()); if (u8.length < BS && f.total == null) f.total = i * BS + u8.length; return u8; })();
+    f.b.set(i, p); p.catch(() => { if (f.b.get(i) === p) f.b.delete(i); }); return p; };
+  window.fetch = async (input, init) => {
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || String(input);
+      const rh = new Headers((init && init.headers) || (input && input.headers) || {}).get('range'), m = rh && /^bytes=(\d+)-(\d+)$/.exec(rh);
+      const f = m && /^https?:/i.test(url) ? fileOf(url) : null;
+      if (f && !f.off && +m[2] - +m[1] < (4 << 20)) {
+        const a = +m[1]; let b = +m[2], ia = Math.floor(a / BS), ib = Math.floor(b / BS);
+        const parts = await Promise.all(Array.from({ length: ib - ia + 1 }, (_, k) => block(url, f, ia + k)));
+        const have = ia * BS + parts.reduce((n, x) => n + x.length, 0); if (f.total != null) b = Math.min(b, f.total - 1); b = Math.min(b, have - 1);
+        if (a <= b) {
+          const out = new Uint8Array(b - a + 1); let o = 0;
+          parts.forEach((x, k) => { const s0 = (ia + k) * BS, from = Math.max(a, s0) - s0, to = Math.min(b + 1, s0 + x.length) - s0; if (to > from) { out.set(x.subarray(from, to), o); o += to - from; } });
+          const seq = f.last < 0 || (a >= f.last - BS && a <= f.last + 2 * BS); f.last = b;
+          if (seq) for (let j = ib + 1; j <= ib + DEPTH; j++) if (f.total == null || j * BS < f.total) block(url, f, j).catch(() => {});
+          for (const k of [...f.b.keys()]) if (f.b.size > KEEP && (k < ia - 2 || k > ib + DEPTH + 2)) f.b.delete(k);
+          const tap = window.__subTap ? makeTap(window.__subTap) : null; if (tap) try { tap(out); } catch {}
+          return new Response(out, { status: 206, headers: { 'Content-Range': 'bytes ' + a + '-' + b + '/' + (f.total != null ? f.total : '*'), 'Content-Length': String(out.length), 'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes' } });
+        }
+      }
+    } catch (e) { }
+    return base(input, init);
+  };
+} } catch (e) {}
 
 // ---- reads embedded subtitle blocks out of the MKV bytes the engine downloads anyway (no extra traffic) ----
 function makeTap(cfg) {
