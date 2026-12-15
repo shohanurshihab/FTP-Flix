@@ -1178,7 +1178,7 @@ const Player = (() => {
     V.volume = +vol.value / 100; V.playbackRate = +spd.value; applyFit();
     const jump = () => { if (at > 1) { V.currentTime = at; if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } };
     if (isAV() && at > 1 && S.seekEarly) { let n = 0; const iv = setInterval(() => { if (!st || ++n > 100) return clearInterval(iv); if (V.currentTime > 2.5) { clearInterval(iv); jump(); } }, 150); } // seeking before the engine is ready leaves a black screen
-    else V.addEventListener('loadedmetadata', jump, { once: true });
+    else if (!isAV()) V.addEventListener('loadedmetadata', jump, { once: true }); // compat engine: the start position is set before src below
     V.addEventListener(isAV() ? 'ready' : 'loadedmetadata', () => { hideMsg(); refreshAudio(); setSubs(); }, { once: true });
     if (isAV() && at > 1 && !S.seekEarly) { try { V.currentTime = at; } catch {} if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); }
     V.src = playable(url); swapping = false;

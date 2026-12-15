@@ -1,0 +1,7 @@
+const THR=+process.env.THR||0;const th=(rs,s)=>{if(!THR)return rs.pipe(s);rs.on('data',c=>{rs.pause();s.write(c);setTimeout(()=>rs.resume(),c.length/THR*1000)});rs.on('end',()=>s.end())};
+const http=require('http'),fs=require('fs'),path=require('path');
+const [,, root, port]=process.argv;
+const D=+process.env.DELAY||0;http.createServer((q,s0)=>{const s=s0;const go=()=>{const f=path.join(root,decodeURIComponent(q.url.split('?')[0]));s.setHeader('Access-Control-Allow-Origin','*');s.setHeader('Access-Control-Expose-Headers','*');s.setHeader('Accept-Ranges','bytes');
+if(!fs.existsSync(f)||fs.statSync(f).isDirectory()){s.writeHead(404);return s.end()}
+const sz=fs.statSync(f).size,ext=path.extname(f);s.setHeader('content-type',{'.mp4':'video/mp4','.mkv':'video/x-matroska','.vtt':'text/vtt','.srt':'text/plain'}[ext]||'application/octet-stream');
+const r=q.headers.range;if(process.env.RLOG)require('fs').appendFileSync(process.env.RLOG,Date.now()+' '+(r||'-')+'\n');if(r){const m=/bytes=(\d*)-(\d*)/.exec(r);const a=+m[1]||0,b=Math.min(sz-1,m[2]?+m[2]:sz-1);s.writeHead(206,{'Content-Range':`bytes ${a}-${b}/${sz}`,'Content-Length':b-a+1});th(fs.createReadStream(f,{start:a,end:b}),s)}else{s.setHeader('Content-Length',sz);th(fs.createReadStream(f),s)}};D?setTimeout(go,D):go()}).listen(+port);

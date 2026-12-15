@@ -1,0 +1,280 @@
+diff --git a/element-browser.js b/element-browser.js
+index b7cf4a5..ab4e647 100644
+--- a/element-browser.js
++++ b/element-browser.js
+@@ -29856,10 +29856,20 @@ async function loadVariantInner(variant, wantThreads) {
+   }
+   let mod;
+   try {
+-    const imported = await import(
+-      /* @vite-ignore */
+-      variantUrl
+-    );
++    let imported;
++    try {
++      imported = await import(
++        /* @vite-ignore */
++        variantUrl + "?b=20261213"
++      );
++    } catch (e1) {
++      // a stale or half-cached copy of the loader can fail to evaluate: ask for a fresh one once
++      console.warn("[avbridge] first import failed, retrying with a fresh copy:", e1 && (e1.stack || e1.message || e1));
++      imported = await import(
++        /* @vite-ignore */
++        variantUrl + "?r=" + Date.now()
++      );
++    }
+     if (!imported || typeof imported.LibAV !== "function") {
+       throw new Error(`module at ${variantUrl} did not export LibAV`);
+     }
+@@ -29872,7 +29882,18 @@ async function loadVariantInner(variant, wantThreads) {
+     );
+   }
+   try {
+-    const inst = await mod.LibAV(buildOpts(base, wantThreads));
++    // the decoder (7 MB) is kept in the browser's cache storage and handed over as a blob: later plays skip the download
++    let wasmurl;
++    if (!wantThreads && globalThis.caches) {
++      try {
++        const u = `${base}/libav-6.8.8.0-${variant}.wasm.wasm`, c = await caches.open("ftpflix-libav-v1");
++        let hit = await c.match(u);
++        if (!hit) { const r = await fetch(u); if (r.ok && r.status === 200) { await c.put(u, r.clone()); hit = r; } }
++        if (hit) wasmurl = URL.createObjectURL(new Blob([await hit.arrayBuffer()], { type: "application/wasm" }));
++      } catch {
++      }
++    }
++    const inst = await mod.LibAV({ ...buildOpts(base, wantThreads), ...wasmurl ? { wasmurl } : {} });
+     await silenceLibavLogs(inst);
+     return inst;
+   } catch (err) {
+@@ -30867,17 +30888,18 @@ function laFrameToVideoFrame$1(frame, opts = {}) {
+       const plane = frame.data[p];
+       layout.push({
+         offset: size,
+-        stride: plane[0].length
++        stride: plane[0].byteLength
+       });
+-      size += plane.length * plane[0].length;
++      size += plane.length * plane[0].byteLength;
+     }
+     data = new Uint8Array(size);
+     let offset = 0;
+     for (let p = 0; p < frame.data.length; p++) {
+       const plane = frame.data[p];
+-      const linesize = plane[0].length;
++      const linesize = plane[0].byteLength;
+       for (let y = 0; y < plane.length; y++) {
+-        data.set(plane[y], offset);
++        const row = plane[y];
++        data.set(new Uint8Array(row.buffer, row.byteOffset, row.byteLength), offset);
+         offset += linesize;
+       }
+     }
+@@ -30903,8 +30925,27 @@ function laFrameToVideoFrame$1(frame, opts = {}) {
+     case 28:
+       format = "BGRA";
+       break;
++    case 12:
++      format = "I420";
++      break;
++    case 13:
++      format = "I422";
++      break;
++    case 14:
++    case 5:
++      format = "I444";
++      break;
++    case 62:
++      format = "I420P10";
++      break;
++    case 64:
++      format = "I422P10";
++      break;
++    case 68:
++      format = "I444P10";
++      break;
+     default:
+-      throw new Error("Unsupported pixel format");
++      throw new Error("Unsupported pixel format " + frame.format);
+   }
+   return new VF(data, {
+     format,
+@@ -31647,6 +31688,13 @@ var REMUXABLE_CONTAINERS = /* @__PURE__ */ new Set([
+   "mpegts"
+ ]);
+ function classifyContext(ctx) {
++  const r = classifyContext0(ctx);
++  // a file with embedded text subtitles must go through libav (hybrid) so they can be read; the plain remux path cannot see them
++  if (globalThis.__subHint && r.strategy === "remux" && NATIVE_VIDEO_CODECS.has(ctx.videoTracks[0]?.codec) && webCodecsAvailable())
++    return { class: "HYBRID_CANDIDATE", strategy: "hybrid", reason: "embedded subtitles need the libav reader", fallbackChain: ["fallback"] };
++  return r;
++}
++function classifyContext0(ctx) {
+   const video = ctx.videoTracks[0];
+   const audio = ctx.audioTracks[0];
+   if (!video) {
+@@ -32719,7 +32767,10 @@ var VideoRenderer = class {
+     const hasPts = headTs > 0 || this.queue.length > 1;
+     if (hasPts) {
+       const wallNow2 = performance.now();
+-      if (!this.ptsCalibrated) {
++      if (globalThis.__avNoCalib !== false) {
++        // audio clock and video PTS are on the same media timeline: no re-alignment (it locked in startup/backlog offsets)
++        this.ptsCalibrationUs = 0; this.ptsCalibrated = true;
++      } else if (!this.ptsCalibrated) {
+         const anchorUs = (this.clock.anchorTime?.() ?? this.clock.now()) * 1e6;
+         const referencePtsUs = this.hasLastPaintedPts ? this.lastPaintedPtsUs : headTs;
+         this.ptsCalibrationUs = referencePtsUs - anchorUs;
+@@ -32948,6 +32999,7 @@ var AudioOutput = class {
+     this.ctx = new AudioContext();
+     this.gain = this.ctx.createGain();
+     this.gain.connect(this.ctx.destination);
++    globalThis.__avAud = () => ({ out: this.ctx.outputLatency, outMin: this._olMin, outMax: this._olMax, base: this.ctx.baseLatency, sr: this.ctx.sampleRate, st: this.ctx.state, lat: this._lat, sync: globalThis.__avSync || 0 });
+   }
+   /** Set volume (0..1). Applied immediately to the gain node. */
+   setVolume(v) {
+@@ -33007,7 +33059,17 @@ var AudioOutput = class {
+       if (this.firstAudibleCtxStart < 0) {
+         return this.mediaTimeOfAnchor;
+       }
+-      return this.mediaTimeOfAnchor + (this.ctx.currentTime - this.ctxTimeAtAnchor) * this._rate;
++      // the picture follows what is actually heard: subtract the device's output delay (Bluetooth, TV, Dolby drivers) and the user's sync setting
++      const ol = this.ctx.outputLatency || 0;
++      // outputLatency reads 0 again after a seek / graph restart while the real delay is unchanged: keep the highest value seen
++      this._olPeak = Math.max(this._olPeak || 0, ol);
++      const tgt = Math.min(0.6, this._olPeak) + (globalThis.__avSync || 0);
++      // slew toward the target so a late-arriving latency value never makes the picture jump
++      this._lat = this._lat == null ? tgt : this._lat + Math.max(-0.004, Math.min(0.004, tgt - this._lat));
++      this._olMin = this._olMin == null ? ol : Math.min(this._olMin, ol);
++      this._olMax = this._olMax == null ? ol : Math.max(this._olMax, ol);
++      const lat = this._lat;
++      return this.mediaTimeOfAnchor + (this.ctx.currentTime - lat - this.ctxTimeAtAnchor) * this._rate;
+     }
+     return this.mediaTimeOfAnchor;
+   }
+@@ -33406,6 +33468,35 @@ function asUint8(x) {
+ }
+ 
+ // src/strategies/hybrid/decoder.ts
++// ---- embedded text subtitles (SRT / ASS / WebVTT in MKV): handed to the page through globalThis.__avSub ----
++async function __subInit(libav, streams) {
++  const list = [];
++  for (const st of streams) {
++    if (st.codec_type !== (libav.AVMEDIA_TYPE_SUBTITLE ?? 3)) continue;
++    let name = ""; try { name = await libav.avcodec_get_name(st.codec_id); } catch {}
++    list.push({ index: st.index, name, tb: st.time_base_num && st.time_base_den ? [st.time_base_num, st.time_base_den] : [1, 1e3], seen: new Set() });
++  }
++  try { globalThis.__avSubLibav && globalThis.__avSubMeta && globalThis.__avSubMeta(list.map((x) => x.name)); } catch {}
++  return list.length ? list : null;
++}
++function __subPump(sub, packets) {
++  if (!sub || !globalThis.__avSub || !globalThis.__avSubLibav) return;
++  sub.forEach((s, k) => {
++    const pk = packets[s.index]; if (!pk || !pk.length) return;
++    if (!/^(subrip|srt|ass|ssa|webvtt|text|subviewer|microdvd)$/.test(s.name)) return;
++    for (const p of pk) {
++      try {
++        const start = packetPtsSec(p, s.tb); if (start == null || !p.data) continue;
++        const dur = ((p.durationhi ?? 0) * 4294967296 + (p.duration ?? 0)) * s.tb[0] / s.tb[1];
++        const t = new TextDecoder("utf-8").decode(p.data);
++        if (!t.trim()) continue;
++        const key = Math.round(start * 100) + t;
++        if (s.seen.has(key)) continue; s.seen.add(key);
++        globalThis.__avSub(k, start, dur > 0 && dur < 60 ? start + dur : start + 4, t);
++      } catch {}
++    }
++  });
++}
+ async function startHybridDecoder(opts) {
+   const variant = pickLibavVariant(opts.context);
+   const libav = await loadLibav(variant);
+@@ -33414,9 +33505,12 @@ async function startHybridDecoder(opts) {
+   const inputHandle = await prepareLibavInput2(libav, opts.filename, opts.source, opts.transport);
+   const readPkt = await libav.av_packet_alloc();
+   const [fmt_ctx, streams] = await libav.ff_init_demuxer_file(opts.filename);
++  const __sub = await __subInit(libav, streams);
+   const videoStream = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
+   const firstAudioTrackId = opts.context.audioTracks[0]?.id;
+-  let audioStream = (firstAudioTrackId != null ? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === firstAudioTrackId) : void 0) ?? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO) ?? null;
++  const __audStreams = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
++  const __streamFor = (id) => { const k = opts.context.audioTracks.findIndex((t) => t.id === id); return (k >= 0 && k < __audStreams.length ? __audStreams[k] : __audStreams.find((s) => s.index === id)) || null; };
++  let audioStream = (firstAudioTrackId != null ? __streamFor(firstAudioTrackId) : void 0) ?? __audStreams[0] ?? null;
+   if (!videoStream && !audioStream) {
+     throw new Error("hybrid decoder: file has no decodable streams");
+   }
+@@ -33567,6 +33661,7 @@ async function startHybridDecoder(opts) {
+         return;
+       }
+       if (myToken !== pumpToken || destroyed) return;
++      if (__sub) __subPump(__sub, packets);
+       const videoPackets = videoStream ? packets[videoStream.index] : void 0;
+       const audioPackets = audioStream ? packets[audioStream.index] : void 0;
+       if (videoPackets && videoTimeBase) {
+@@ -33734,10 +33829,8 @@ async function startHybridDecoder(opts) {
+       }
+     },
+     async setAudioTrack(trackId, timeSec) {
+-      if (audioStream && audioStream.index === trackId) return;
+-      const newStream = streams.find(
+-        (s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === trackId
+-      );
++      const newStream = __streamFor(trackId);
++      if (audioStream && newStream && audioStream.index === newStream.index) return;
+       if (!newStream) {
+         console.warn("[avbridge] hybrid: setAudioTrack \u2014 no stream with id", trackId);
+         return;
+@@ -34096,9 +34189,12 @@ async function startDecoder(opts) {
+   const inputHandle = await prepareLibavInput2(libav, opts.filename, opts.source, opts.transport);
+   const readPkt = await libav.av_packet_alloc();
+   const [fmt_ctx, streams] = await libav.ff_init_demuxer_file(opts.filename);
++  const __sub = await __subInit(libav, streams);
+   const videoStream = streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_VIDEO) ?? null;
+   const firstAudioTrackId = opts.context.audioTracks[0]?.id;
+-  let audioStream = (firstAudioTrackId != null ? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === firstAudioTrackId) : void 0) ?? streams.find((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO) ?? null;
++  const __audStreams = streams.filter((s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO);
++  const __streamFor = (id) => { const k = opts.context.audioTracks.findIndex((t) => t.id === id); return (k >= 0 && k < __audStreams.length ? __audStreams[k] : __audStreams.find((s) => s.index === id)) || null; };
++  let audioStream = (firstAudioTrackId != null ? __streamFor(firstAudioTrackId) : void 0) ?? __audStreams[0] ?? null;
+   if (!videoStream && !audioStream) {
+     throw new Error("fallback decoder: file has no decodable streams");
+   }
+@@ -34260,6 +34356,7 @@ async function startDecoder(opts) {
+         return;
+       }
+       if (myToken !== pumpToken || destroyed) return;
++      if (__sub) __subPump(__sub, packets);
+       const videoPackets = videoStream ? packets[videoStream.index] : void 0;
+       const audioPackets = audioStream ? packets[audioStream.index] : void 0;
+       if (videoPackets && videoTimeBase) {
+@@ -34592,10 +34689,8 @@ async function startDecoder(opts) {
+       }
+     },
+     async setAudioTrack(trackId, timeSec) {
+-      if (audioStream && audioStream.index === trackId) return;
+-      const newStream = streams.find(
+-        (s) => s.codec_type === libav.AVMEDIA_TYPE_AUDIO && s.index === trackId
+-      );
++      const newStream = __streamFor(trackId);
++      if (audioStream && newStream && audioStream.index === newStream.index) return;
+       if (!newStream) {
+         console.warn("[avbridge] fallback: setAudioTrack \u2014 no stream with id", trackId);
+         return;
+@@ -34753,8 +34848,8 @@ async function loadBridge2() {
+ 
+ // src/strategies/fallback/index.ts
+ init_debug();
+-var READY_AUDIO_BUFFER_SECONDS2 = 0.04;
+-var READY_TIMEOUT_SECONDS2 = 3;
++var READY_AUDIO_BUFFER_SECONDS2 = 0.25;
++var READY_TIMEOUT_SECONDS2 = 4;
+ async function createFallbackSession(ctx, target, transport) {
+   const { normalizeSource: normalizeSource2 } = await Promise.resolve().then(() => (init_source(), source_exports));
+   const source = await normalizeSource2(ctx.source);
+@@ -34856,7 +34951,7 @@ async function createFallbackSession(ctx, target, transport) {
+         );
+         return;
+       }
+-      if (hasFrames && firstFrameAtMs > 0 && nowMs - firstFrameAtMs >= 500) {
++      if (hasFrames && firstFrameAtMs > 0 && nowMs - firstFrameAtMs >= 2500) {
+         dbg.info(
+           "cold-start",
+           `gate released on video-only grace at ${(nowMs - start).toFixed(0)}ms (frames=${renderer.queueDepth()}, audio=${(audioAhead * 1e3).toFixed(0)}ms \u2014 demuxer hasn't delivered audio packets yet, starting anyway and letting the audio scheduler catch up at its media-time anchor)`

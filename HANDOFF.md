@@ -91,3 +91,6 @@ Each entry: symptom -> cause -> fix. Use it to recognise a regression quickly.
 - Measure instead of guessing: a beep + flash test file (flash and tone at the same media time, edges compared in the page) with an artificially slow server reproduced items 13 and 16-style problems locally. Test files and scripts lived in the session scratchpad and are not in the repo.
 - Look at the engine's own "helpful" corrections (calibration, grace gates) before adding more compensation on top.
 - The sandbox cannot reach the user's servers; real-world confirmation always comes from the user's PC and the "Why no sound/subs?" report.
+
+## Rebuild guide
+`docs/PLAYER-FROM-SCRATCH.md` is the one-shot spec for rebuilding this app; `docs/engine-patches.diff` applies to the stock avbridge bundle (`patch -p1`, result is byte-identical to `element-browser.js`); `docs/test-kit/` holds the sample generator and the A/V sync measurer. Keep the three in step when the engine changes (regenerate the diff with `git diff <first element-browser.js commit> HEAD -- element-browser.js`).
