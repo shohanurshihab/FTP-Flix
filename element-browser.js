@@ -32767,7 +32767,10 @@ var VideoRenderer = class {
     const hasPts = headTs > 0 || this.queue.length > 1;
     if (hasPts) {
       const wallNow2 = performance.now();
-      if (!this.ptsCalibrated) {
+      if (globalThis.__avNoCalib !== false) {
+        // audio clock and video PTS are on the same media timeline: no re-alignment (it locked in startup/backlog offsets)
+        this.ptsCalibrationUs = 0; this.ptsCalibrated = true;
+      } else if (!this.ptsCalibrated) {
         const anchorUs = (this.clock.anchorTime?.() ?? this.clock.now()) * 1e6;
         const referencePtsUs = this.hasLastPaintedPts ? this.lastPaintedPtsUs : headTs;
         this.ptsCalibrationUs = referencePtsUs - anchorUs;
