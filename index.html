@@ -1132,7 +1132,7 @@ const Player = (() => {
   // the compatibility player runs inside a hidden same-origin frame: removing the frame frees its workers and wasm memory
   let FR = null;
   async function makeAV() {
-    FR = el('iframe', { src: './compat.html', style: 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#000;pointer-events:none', tabindex: '-1' });
+    FR = el('iframe', { src: './compat.html?v=20261215', style: 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#000;pointer-events:none', tabindex: '-1' });
     NV.before(FR);
     await new Promise((res, rej) => { FR.onload = res; FR.onerror = () => rej(new Error('compat page missing')); setTimeout(() => rej(new Error('compat page timeout')), 15000); });
     await FR.contentWindow.ready;
@@ -1242,6 +1242,7 @@ const Player = (() => {
       if (!at.length) { aok = false; al.push('This file has no audio track the engine can read.'); }
       at.forEach((t, i) => al.push((t === sel ? '> ' : '  ') + trackName(t, i) + (noSound(t) ? '  [cannot be decoded in this mode]' : '')));
       if (sel && noSound(sel)) { aok = false; al.push('The selected track is AAC. Compatibility mode (libav) has no AAC decoder, so it stays silent. Pick another audio track, or use the Normal engine / Open in app.'); }
+      try { const d = FR.contentWindow.__avAud && FR.contentWindow.__avAud(); if (d) { const ms = x => x == null ? '?' : Math.round(x * 1000) + 'ms'; al.push('Audio clock: device delay ' + ms(d.out) + ' (seen ' + ms(d.outMin) + '..' + ms(d.outMax) + '), buffer ' + ms(d.base) + ', ' + d.sr + ' Hz, ' + d.st + ', applied ' + ms(d.lat)); } } catch { }
       log.filter(x => /audio/i.test(x)).slice(-3).forEach(x => { aok = false; al.push('Engine: ' + x); });
       if (V.muted || V.volume === 0) { aok = false; al.push('Player volume is muted or 0.'); }
     } else {

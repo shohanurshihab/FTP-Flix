@@ -32996,6 +32996,7 @@ var AudioOutput = class {
     this.ctx = new AudioContext();
     this.gain = this.ctx.createGain();
     this.gain.connect(this.ctx.destination);
+    globalThis.__avAud = () => ({ out: this.ctx.outputLatency, outMin: this._olMin, outMax: this._olMax, base: this.ctx.baseLatency, sr: this.ctx.sampleRate, st: this.ctx.state, lat: this._lat, sync: globalThis.__avSync || 0 });
   }
   /** Set volume (0..1). Applied immediately to the gain node. */
   setVolume(v) {
@@ -33056,7 +33057,13 @@ var AudioOutput = class {
         return this.mediaTimeOfAnchor;
       }
       // the picture follows what is actually heard: subtract the device's output delay (Bluetooth, TV, Dolby drivers) and the user's sync setting
-      const lat = Math.min(0.6, this.ctx.outputLatency || 0) + (globalThis.__avSync || 0);
+      const ol = this.ctx.outputLatency || 0;
+      const tgt = Math.min(0.6, ol) + (globalThis.__avSync || 0);
+      // slew toward the target so a late-arriving latency value never makes the picture jump
+      this._lat = this._lat == null ? tgt : this._lat + Math.max(-0.004, Math.min(0.004, tgt - this._lat));
+      this._olMin = this._olMin == null ? ol : Math.min(this._olMin, ol);
+      this._olMax = this._olMax == null ? ol : Math.max(this._olMax, ol);
+      const lat = this._lat;
       return this.mediaTimeOfAnchor + (this.ctx.currentTime - lat - this.ctxTimeAtAnchor) * this._rate;
     }
     return this.mediaTimeOfAnchor;
