@@ -1173,8 +1173,11 @@ const Player = (() => {
       } else { destroyAV(); st.emb = st.mp4 || null; V = NV; NV.style.display = ''; refreshEmbedded(); }
     } catch (e) { swapping = false; return fail('compatibility player did not load: ' + (e && e.message || e)); }
     V.volume = +vol.value / 100; V.playbackRate = +spd.value; applyFit();
-    V.addEventListener('loadedmetadata', () => { if (at > 1) { V.currentTime = at; if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
+    const jump = () => { if (at > 1) { V.currentTime = at; if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } };
+    if (isAV() && at > 1 && S.seekEarly) { let n = 0; const iv = setInterval(() => { if (!st || ++n > 100) return clearInterval(iv); if (V.currentTime > 2.5) { clearInterval(iv); jump(); } }, 150); } // seeking before the engine is ready leaves a black screen
+    else V.addEventListener('loadedmetadata', jump, { once: true });
     V.addEventListener(isAV() ? 'ready' : 'loadedmetadata', () => { hideMsg(); refreshAudio(); setSubs(); }, { once: true });
+    if (isAV() && at > 1 && !S.seekEarly) { try { V.currentTime = at; } catch {} if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); }
     V.src = playable(url); swapping = false;
     try { await V.play(); } catch {}
   }

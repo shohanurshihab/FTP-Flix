@@ -33058,7 +33058,9 @@ var AudioOutput = class {
       }
       // the picture follows what is actually heard: subtract the device's output delay (Bluetooth, TV, Dolby drivers) and the user's sync setting
       const ol = this.ctx.outputLatency || 0;
-      const tgt = Math.min(0.6, ol) + (globalThis.__avSync || 0);
+      // outputLatency reads 0 again after a seek / graph restart while the real delay is unchanged: keep the highest value seen
+      this._olPeak = Math.max(this._olPeak || 0, ol);
+      const tgt = Math.min(0.6, this._olPeak) + (globalThis.__avSync || 0);
       // slew toward the target so a late-arriving latency value never makes the picture jump
       this._lat = this._lat == null ? tgt : this._lat + Math.max(-0.004, Math.min(0.004, tgt - this._lat));
       this._olMin = this._olMin == null ? ol : Math.min(this._olMin, ol);
