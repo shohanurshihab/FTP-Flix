@@ -28,6 +28,9 @@ The engine reads big files in sequential 256 KB Range requests, one at a time, s
 - Labels are cleaned of ad tags/URLs (`cleanLbl`, e.g. `[www.1TamilMV.money]`).
 - "Why no sound/subs?" button opens a diagnostic report (`diagData()`); paste it when something fails.
 
+## Manual A/V offset
+Player bar: `«` -250 ms, `Picture -50ms`, `Picture +50ms`, `»` +250 ms, `Sync` (type ms). Positive = picture later (sound arrives late). Stored per show in `S.avSyncBy[movieUrl]`; `S.avSync` is the default for shows without their own (it follows the last change, so a device-level offset carries to new shows). Applied to the engine as `__avSync`. Needed because a constant offset remains on some files (Panchayat S05E01: container start times are all 0 and device delay is 40 ms, so the cause is inside the decode/output path and was not found).
+
 ## Networking
 - `xfetch`: direct first, falls back to the CORS proxy. Plain http servers on an https page need Chrome "Insecure content: Allow" or the proxy; the Cloudflare proxy refuses raw IPs (403) and the server needs CORS headers.
 - `playable(u)` wraps mixed-content URLs in the proxy unless the host answered directly (`directHosts`).

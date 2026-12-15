@@ -142,7 +142,7 @@ h2{margin:26px 0 10px;font-size:18px}
         <button id="pSM" title="Subtitles earlier (-0.5 s)">Sub -0.5</button><button id="pSP" title="Subtitles later (+0.5 s)">Sub +0.5</button>
         <button id="pSz" title="Subtitle size">Aa</button><button id="pSF" title="Load a subtitle file from your device">+ Sub file</button>
         <input type="file" id="subFile" accept=".srt,.vtt,.ass,.ssa" hidden></div>
-      <div class="grp"><label>Audio</label><select id="pAud" title="Audio track"></select><button id="pAM" title="Sound comes too early? Show the picture earlier (-50 ms)">Picture -50ms</button><button id="pAP" title="Sound comes too late? Show the picture later (+50 ms)">Picture +50ms</button></div>
+      <div class="grp"><label>Audio</label><select id="pAud" title="Audio track"></select><button id="pAM2" title="Picture earlier by 250 ms">«</button><button id="pAM" title="Sound comes too early? Show the picture earlier (-50 ms)">Picture -50ms</button><button id="pAP" title="Sound comes too late? Show the picture later (+50 ms)">Picture +50ms</button><button id="pAP2" title="Picture later by 250 ms">»</button><button id="pAV" title="Type an exact value in ms. Saved for this show">Sync</button></div>
       <div class="grp"><label>Engine</label><select id="pEng" title="Auto tries the normal player first, then compatibility mode"><option value="auto">Auto</option><option value="native">Normal (fast)</option><option value="compat">Compatible (any codec)</option></select></div>
       <div class="grp"><label>Speed</label><select id="pSpd" title="Speed"></select></div>
       <div class="grp"><label>Picture</label><button id="pAsp" title="Aspect: Fit / Fill / Zoom">Fit</button><button id="pPip" title="Picture in picture">PiP</button></div>
@@ -233,7 +233,8 @@ const S = {
   proxyVideo: LS.get('proxyVideo', false),
   autoIndex: LS.get('autoIndex', true),
   subsOn: LS.get('subsOn', true),
-  avSync: LS.get('avSync', 0),
+  avSync: LS.get('avSync', 0),         // default picture offset (s) for shows without their own
+  avSyncBy: LS.get('avSyncBy', {}),    // showUrl -> picture offset (s)
   items: [],
   indexing: null,
 };
@@ -1098,7 +1099,9 @@ const Player = (() => {
       subLabel = sb.name; showCues();
     } catch { msg('Could not load subtitles'); }
   }
-  const applySync = () => { try { if (FR && FR.contentWindow) FR.contentWindow.__avSync = S.avSync || 0; } catch {} };
+  const syncKey = () => (st && st.movie && st.movie.u) || '';
+  const curSync = () => { const k = syncKey(); return k in S.avSyncBy ? S.avSyncBy[k] : (S.avSync || 0); };
+  const applySync = () => { try { if (FR && FR.contentWindow) FR.contentWindow.__avSync = curSync(); } catch {} };
   const shiftSub = d => { if (!cues && embK < 0) return msg('Turn a subtitle on first'); subOff = Math.round((subOff + d) * 10) / 10; if (cues) showCues(); msg('Subtitle delay ' + (subOff > 0 ? '+' : '') + subOff.toFixed(1) + ' s'); };
 
   /* --- audio --- */
@@ -1350,8 +1353,11 @@ const Player = (() => {
     applySub();
   };
   $('#pTools').onclick = () => { panel.classList.toggle('open'); $('#pTools').classList.toggle('on', panel.classList.contains('open')); wake(); };
-  const shiftAV = d => { S.avSync = Math.round(((S.avSync || 0) + d) * 100) / 100; save('avSync'); applySync(); msg('Picture ' + (S.avSync > 0 ? 'later +' : S.avSync < 0 ? 'earlier ' : 'in sync ') + Math.round(S.avSync * 1000) + ' ms' + (isAV() ? '' : ' (compatibility player only)')); };
-  $('#pAM').onclick = () => shiftAV(-0.05); $('#pAP').onclick = () => shiftAV(0.05);
+  const setSync = v => { v = Math.max(-3, Math.min(3, Math.round(v * 100) / 100)); const k = syncKey(); if (k) { S.avSyncBy[k] = v; save('avSyncBy'); } S.avSync = v; save('avSync'); applySync();
+    msg('Picture ' + (v > 0 ? 'later +' : v < 0 ? 'earlier ' : 'in sync ') + Math.round(v * 1000) + ' ms, saved for this show' + (isAV() ? '' : ' (compatibility player only)')); };
+  const shiftAV = d => setSync(curSync() + d);
+  $('#pAM').onclick = () => shiftAV(-0.05); $('#pAP').onclick = () => shiftAV(0.05); $('#pAM2').onclick = () => shiftAV(-0.25); $('#pAP2').onclick = () => shiftAV(0.25);
+  $('#pAV').onclick = () => { const x = prompt('Picture offset in milliseconds for this show.\nPositive = picture later (sound comes late), negative = picture earlier.', String(Math.round(curSync() * 1000))); if (x != null && x.trim() !== '' && isFinite(+x)) setSync(+x / 1000); };
   $('#pSM').onclick = () => shiftSub(-0.5); $('#pSP').onclick = () => shiftSub(0.5);
   $('#pSz').onclick = () => { cueSz = (cueSz + 1) % 4; const z = [100, 130, 170, 220][cueSz]; V.style.setProperty('--cue', z + '%'); embBox.style.setProperty('--cs', z / 100); msg('Subtitle size ' + z + '%'); };
   $('#pSF').onclick = () => $('#subFile').click();

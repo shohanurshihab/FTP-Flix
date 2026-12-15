@@ -64,3 +64,4 @@ export default { async fetch(req) {
 - Remote config: `config.json` (proxy + `{token}`, TMDB key, servers, home rows), see HANDOFF.md
 - Season navigation: breadcrumb, prev/next season, season chips
 - More video pixel formats (10-bit, 4:4:4) and stronger audio pre-buffering in compatibility mode
+- Manual A/V sync: -250/-50/+50/+250 ms and typed value, saved per show
