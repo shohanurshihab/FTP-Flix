@@ -8,7 +8,7 @@ The web app's "Open in app" menu has a **Play in mpv** entry; this helper makes 
 2. Double-click `install-mpv-handler.bat` once. No admin rights needed.
 3. In FTP-Flix: player -> **Open in app** -> **Play in mpv**. The browser asks once to allow opening mpv.
 
-The link is `mpv://play/<base64url(video URL)>?t=<resume seconds>`. The handler only accepts http/https
+The link is `ftpmpv://play/<base64url(video URL)>?t=<resume seconds>`. The handler only accepts http/https
 URLs and passes them to mpv after `--`, so a link cannot inject mpv options.
 If mpv is not found, put its full path in `%LOCALAPPDATA%\ftpflix-mpv\mpv-path.txt`.
 
@@ -18,3 +18,6 @@ Use the "Download playlist (.m3u)" entry and open it with mpv or VLC, or copy th
 ## Status
 Written without access to a Windows machine: the link format and the decode step are tested, the registry/PowerShell
 part is not. If it fails, report the message the dialog shows.
+
+## Troubleshooting
+The handler writes what it received and the mpv command it ran to `%LOCALAPPDATA%\ftpflix-mpv\last.txt`. The scheme is `ftpmpv://` (not `mpv://`) so it never clashes with another mpv handler you may have installed.

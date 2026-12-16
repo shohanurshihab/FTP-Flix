@@ -995,7 +995,7 @@ function openExternal(url, t0) {
   const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
   box.append(el('div', { class: 'opt', onclick: () => { m3u(); m.remove(); } }, el('b', {}, 'Play in VLC'), el('span', { class: 'mu' }, 'downloads a small .m3u file, open it')),
     el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC press Ctrl+N and paste'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'VLC: Ctrl+N, paste')),
-    el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'mpv://play/' + btoa(unescape(encodeURIComponent(url))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') + (at ? '?t=' + at : ''); } }, el('b', {}, 'Play in mpv'), el('span', { class: 'mu' }, 'needs the one-time helper')),
+    el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'ftpmpv://play/' + btoa(unescape(encodeURIComponent(url))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') + (at ? '?t=' + at : ''); } }, el('b', {}, 'Play in mpv'), el('span', { class: 'mu' }, 'needs the one-time helper')),
     el('a', { class: 'mu', href: './tools/mpv-handler/install-mpv-handler.bat', download: '', style: 'display:block;margin:4px 0 6px;text-decoration:underline' }, 'Download the mpv helper (Windows, run once)'),
     el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'vlc://' + url; } }, el('b', {}, 'vlc:// link'), el('span', { class: 'mu' }, 'only if you installed a handler')),
     el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));

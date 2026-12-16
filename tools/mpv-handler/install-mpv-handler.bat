@@ -1,5 +1,5 @@
 @echo off
-rem Registers the mpv:// link type for the current Windows user, so the "Play in mpv" button in FTP-Flix opens mpv.
+rem Registers the ftpmpv:// link type for the current Windows user, so the "Play in mpv" button in FTP-Flix opens mpv.
 rem No admin rights needed. Double-click this file once. Needs mpv installed (https://mpv.io/installation/).
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText('%~f0'); $i=$s.LastIndexOf('#'+'PS#'); iex $s.Substring($i+4)"
 echo.
@@ -11,16 +11,19 @@ $dir = Join-Path $env:LOCALAPPDATA 'ftpflix-mpv'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 $handler = @'
-# Called by Windows with one argument: mpv://play/<base64url of the video URL>[?t=<start seconds>]
+# Called by Windows with one argument: ftpmpv://play/<base64url of the video URL>[?t=<start seconds>]
 param([string]$Link)
 Add-Type -AssemblyName System.Windows.Forms
 function Fail($m) { [void][System.Windows.Forms.MessageBox]::Show($m, 'FTP-Flix mpv handler'); exit 1 }
-if ($Link -notmatch '^mpv://play/([A-Za-z0-9_\-]+)(?:\?t=(\d{1,6}))?/?$') { Fail 'Unexpected link.' }
+$log = Join-Path $PSScriptRoot 'last.txt'
+"received: $Link" | Set-Content $log
+if ($Link -notmatch '^ftpmpv://play/([A-Za-z0-9_\-]+)(?:\?t=(\d{1,6}))?/?$') { Fail 'Unexpected link.' }
 $b = $Matches[1].Replace('-', '+').Replace('_', '/')
 while ($b.Length % 4) { $b += '=' }
 try { $url = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) } catch { Fail 'Bad link.' }
 if ($url -notmatch '^https?://[^\s"]+$') { Fail 'Only http/https links are allowed.' }   # never pass anything else to mpv
-$start = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+$start = 0
+if ($Link -match '\?t=(\d{1,6})') { $start = [int]$Matches[1] }
 $cfg = Join-Path $PSScriptRoot 'mpv-path.txt'
 $exe = $null
 if (Test-Path $cfg) { $exe = (Get-Content $cfg -Raw).Trim() }
@@ -32,19 +35,23 @@ if (-not $exe) {
   foreach ($p in @("$env:ProgramFiles\mpv\mpv.exe", "${env:ProgramFiles(x86)}\mpv\mpv.exe", "$env:LOCALAPPDATA\Programs\mpv\mpv.exe", "$env:USERPROFILE\scoop\apps\mpv\current\mpv.exe", 'C:\mpv\mpv.exe')) { if (Test-Path $p) { $exe = $p; break } }
 }
 if (-not $exe) { Fail "mpv.exe not found. Put its full path on one line in:`n$cfg" }
-$a = @('--force-window=yes', '--keep-open=yes')
-if ($start -gt 0) { $a += "--start=$start" }
-$a += '--'; $a += $url
-Start-Process -FilePath $exe -ArgumentList $a
+$args2 = '--keep-open=yes'
+if ($start -gt 0) { $args2 += " --start=$start" }
+$args2 += ' -- "' + $url + '"'
+"exe: $exe`nargs: $args2" | Add-Content $log
+Start-Process -FilePath $exe -ArgumentList $args2
 '@
 Set-Content -Path (Join-Path $dir 'mpv-open.ps1') -Value $handler -Encoding UTF8
 
-$k = 'HKCU:\Software\Classes\mpv'
+# remove the older 'mpv' scheme this installer used before, but only if it is ours
+$old = 'HKCU:\Software\Classes\mpv\shell\open\command'
+if ((Test-Path $old) -and ((Get-ItemProperty $old).'(default)' -like '*ftpflix-mpv*')) { Remove-Item -Recurse -Force 'HKCU:\Software\Classes\mpv' }
+$k = 'HKCU:\Software\Classes\ftpmpv'
 New-Item -Force -Path $k | Out-Null
-Set-ItemProperty -Path $k -Name '(default)' -Value 'URL:mpv'
+Set-ItemProperty -Path $k -Name '(default)' -Value 'URL:ftpmpv'
 Set-ItemProperty -Path $k -Name 'URL Protocol' -Value ''
 New-Item -Force -Path "$k\shell\open\command" | Out-Null
 $cmd = 'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + (Join-Path $dir 'mpv-open.ps1') + '" "%1"'
 Set-ItemProperty -Path "$k\shell\open\command" -Name '(default)' -Value $cmd
-Write-Host 'Done. mpv:// links now open mpv.' -ForegroundColor Green
+Write-Host 'Done. ftpmpv:// links now open mpv.' -ForegroundColor Green
 Write-Host "If mpv is not found automatically, put its full path in $dir\mpv-path.txt"
