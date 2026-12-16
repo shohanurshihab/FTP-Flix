@@ -148,7 +148,7 @@ h2{margin:26px 0 10px;font-size:18px}
       <div class="grp"><label>Engine</label><select id="pEng" title="Auto tries the normal player first, then compatibility mode"><option value="auto">Auto</option><option value="native">Normal (fast)</option><option value="compat">Compatible (any codec)</option><option value="movi">Movi (beta)</option></select></div>
       <div class="grp"><label>Speed</label><select id="pSpd" title="Speed"></select></div>
       <div class="grp"><label>Picture</label><button id="pAsp" title="Aspect: Fit / Fill / Zoom">Fit</button><button id="pPip" title="Picture in picture">PiP</button></div>
-      <div class="grp"><label>More</label><button id="pLock" title="Lock controls">&#128274; Lock</button><button id="pShare">Share</button><button id="pExt" title="Open in VLC, Infuse, MX Player or copy the link">Open in app</button><button id="pDiag" title="Explain why video, sound or subtitles are missing">Why no sound/subs?</button></div>
+      <div class="grp"><label>More</label><button id="pLock" title="Lock controls">&#128274; Lock</button><button id="pShare">Share</button><button id="pExt" title="Open in VLC, mpv, MX Player or any installed player">External player</button><button id="pDiag" title="Explain why video, sound or subtitles are missing">Why no sound/subs?</button></div>
     </div>
   </div>
 </div>
@@ -969,38 +969,36 @@ const epKey = n => { const m = n.match(/s(\d{1,2})e(\d{1,3})/i) || n.match(/(\d{
 /* ---------- open in an external app (VLC, Infuse, MX Player ...) ---------- */
 function openExternal(url, t0) {
   const at = Math.floor(t0 > 5 ? t0 : 0); // resume position in seconds
-  try { $('#v').pause(); const a = $('avbridge-video'); if (a && a.pause) a.pause(); } catch {}
+  try { $('#v').pause(); const a = $('avbridge-video'); if (a && a.pause) a.pause(); const mv = $('movi-player'); if (mv && mv.pause) mv.pause(); } catch {}
   const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), android = /Android/.test(ua);
   const enc = encodeURIComponent(url), proto = url.split(':')[0];
   const intent = pkg => 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=' + proto + ';' + (pkg ? 'package=' + pkg + ';' : '') + 'action=android.intent.action.VIEW;type=video/*;end';
-  const opts = [];
-  if (ios) opts.push(['VLC', 'vlc-x-callback://x-callback-url/stream?url=' + enc], ['Infuse', 'infuse://x-callback-url/play?url=' + enc], ['nPlayer', 'nplayer-' + url]);
-  else if (android) opts.push(['VLC', intent('org.videolan.vlc')], ['MX Player', intent('com.mxtech.videoplayer.ad')], ['Any video app', intent('')]);
+  // Android: straight to the system list of installed video players
+  if (android) { location.href = intent(''); return; }
   const nm = (() => { try { return decodeURIComponent(url.split('?')[0].split('/').pop()); } catch { return 'video'; } })();
-  const m3u = () => { // a playlist file opens in VLC through the file association: works on Windows, where vlc:// links do nothing
+  const m3u = () => { // a playlist file opens in VLC through the file association
     const base = Names.base(nm).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 80) || 'video';
     const a = el('a', { href: URL.createObjectURL(new Blob(['#EXTM3U\n#EXTINF:-1,' + nm + '\n' + (at ? '#EXTVLCOPT:start-time=' + at + '\n' : '') + url + '\n'], { type: 'audio/x-mpegurl' })), download: base + '.m3u' });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast('Open the downloaded ' + base.slice(0, 30) + '.m3u file with VLC');
+    toast('Open the downloaded ' + base.slice(0, 30) + '.m3u file with your player');
   };
-  const desktop = !ios && !android;
-  if (!desktop) {
-    const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'Open in another app'));
-    const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
-    for (const [n, u] of opts) box.append(el('div', { class: 'opt', onclick: () => { m.remove(); location.href = u; } }, el('b', {}, n), el('span', { class: 'mu' }, 'Open')));
-    box.append(el('div', { class: 'opt', onclick: () => { m3u(); m.remove(); } }, el('b', {}, 'Download playlist (.m3u)'), el('span', { class: 'mu' }, 'opens in VLC')),
-      el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC choose Open Network Stream'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'paste into any player')),
-      el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
-    return;
-  }
-  const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'Open in VLC'));
+  const copy = () => navigator.clipboard.writeText(url).then(() => toast('Link copied - paste it into your player (Open network stream)'), () => prompt('Copy link:', url));
+  const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'External player'));
   const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
-  box.append(el('div', { class: 'opt', onclick: () => { m3u(); m.remove(); } }, el('b', {}, 'Play in VLC'), el('span', { class: 'mu' }, 'downloads a small .m3u file, open it')),
-    el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC press Ctrl+N and paste'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'VLC: Ctrl+N, paste')),
-    el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'ftpmpv://play/' + btoa(unescape(encodeURIComponent(url))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') + (at ? '?t=' + at : ''); } }, el('b', {}, 'Play in mpv'), el('span', { class: 'mu' }, 'needs the one-time helper')),
-    el('a', { class: 'mu', href: './tools/mpv-handler/install-mpv-handler.bat', download: '', style: 'display:block;margin:4px 0 6px;text-decoration:underline' }, 'Download the mpv helper (Windows, run once)'),
-    el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'vlc://' + url; } }, el('b', {}, 'vlc:// link'), el('span', { class: 'mu' }, 'only if you installed a handler')),
-    el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
+  const opt = (t, sub, fn) => box.append(el('div', { class: 'opt', onclick: () => { m.remove(); fn(); } }, el('b', {}, t), el('span', { class: 'mu' }, sub)));
+  if (ios) {
+    opt('VLC', 'Open', () => location.href = 'vlc-x-callback://x-callback-url/stream?url=' + enc);
+    opt('Infuse', 'Open', () => location.href = 'infuse://x-callback-url/play?url=' + enc);
+    opt('nPlayer', 'Open', () => location.href = 'nplayer-' + url);
+  } else { // desktop: the helper (tools/external-player) starts the player you chose
+    const b64 = btoa(unescape(encodeURIComponent(url))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    opt('Play in external player', 'the player you chose' + (at ? ', from ' + fmtTime(at) : ''), () => { location.href = 'ftpplay://play/' + b64 + (at ? '?t=' + at : ''); toast('If nothing opens, install the helper below (once)'); });
+    opt('Choose player...', 'VLC, mpv, PotPlayer, MPC-HC ...', () => { location.href = 'ftpplay://choose'; });
+    box.append(el('a', { class: 'mu', href: './tools/external-player/install-player-helper.bat', download: '', style: 'display:block;margin:4px 0 8px;text-decoration:underline' }, 'Download the helper (Windows, run once)'));
+    opt('Download playlist (.m3u)', 'no helper needed, opens in VLC', m3u);
+  }
+  opt('Copy link', 'paste into any player', copy);
+  box.append(el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
 }
 const cleanLbl = t => String(t || '').replace(/\[?\(?\b(?:www\.)?[\w-]+\.(?:com|net|org|money|info|me|in|to|cc|tv|lol|xyz|pw|ws|co|bz|vip|site|club)\b\)?\]?/gi, '').replace(/\[\s*\]|\(\s*\)/g, '').replace(/\s+/g, ' ').replace(/^[\s\-–]+|[\s\-–]+$/g, '');
 const LANG = { en: 'English', eng: 'English', hi: 'Hindi', hin: 'Hindi', bn: 'Bengali', ben: 'Bengali', ta: 'Tamil', tam: 'Tamil', te: 'Telugu', tel: 'Telugu', ja: 'Japanese', jpn: 'Japanese', ko: 'Korean', kor: 'Korean', es: 'Spanish', spa: 'Spanish', fr: 'French', fra: 'French', fre: 'French', de: 'German', deu: 'German', ger: 'German', ru: 'Russian', rus: 'Russian', ar: 'Arabic', ara: 'Arabic', zh: 'Chinese', zho: 'Chinese', chi: 'Chinese', tr: 'Turkish', tur: 'Turkish', ur: 'Urdu', urd: 'Urdu' };
@@ -1220,7 +1218,7 @@ const Player = (() => {
   function showFail(why) {
     try { V.pause(); } catch {}
     try { const u = cur().url; gone(u).then(g => { if (g) libMissing(u); }); } catch {}
-    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'Open in VLC / other app'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
+    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'External player'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
     msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
   function onerr(ev) {
@@ -1262,7 +1260,7 @@ const Player = (() => {
     // video
     const vl = []; let vok = true;
     if (isa) { const t = (AV.videoTracks || [])[0]; if (t) vl.push('Video: ' + String(t.codec).toUpperCase() + (t.width ? ' ' + t.width + 'x' + t.height : '')); if (!(V.currentTime > 0) && !V.paused) { vok = false; vl.push('Nothing has played yet. The file may be slow to start or unreadable.'); } }
-    else { vl.push('Picture: ' + (NV.videoWidth ? NV.videoWidth + 'x' + NV.videoHeight : 'none')); if (!NV.videoWidth && NV.currentTime > 0) { vok = false; vl.push('The browser plays the sound but cannot decode this video (probably HEVC/H.265 or an old codec). Switch the engine to Compatibility in the player menu, or use Open in app.'); } if (NV.error) { vok = false; vl.push('Browser error: ' + NV.error.message); } }
+    else { vl.push('Picture: ' + (NV.videoWidth ? NV.videoWidth + 'x' + NV.videoHeight : 'none')); if (!NV.videoWidth && NV.currentTime > 0) { vok = false; vl.push('The browser plays the sound but cannot decode this video (probably HEVC/H.265 or an old codec). Switch the engine to Compatibility in the player menu, or use External player.'); } if (NV.error) { vok = false; vl.push('Browser error: ' + NV.error.message); } }
     log.filter(x => /video|decoder|failed|codec/i.test(x)).slice(-3).forEach(x => vl.push('Engine: ' + x));
     sec('Video', vok, vl);
     // audio
@@ -1271,7 +1269,7 @@ const Player = (() => {
       const at = AV.audioTracks || [], sel = at.find(t => String(t.id) === String(audSel.value)) || at[0];
       if (!at.length) { aok = false; al.push('This file has no audio track the engine can read.'); }
       at.forEach((t, i) => al.push((t === sel ? '> ' : '  ') + trackName(t, i) + (noSound(t) ? '  [cannot be decoded in this mode]' : '')));
-      if (sel && noSound(sel)) { aok = false; al.push('The selected track is AAC. Compatibility mode (libav) has no AAC decoder, so it stays silent. Pick another audio track, or use the Normal engine / Open in app.'); }
+      if (sel && noSound(sel)) { aok = false; al.push('The selected track is AAC. Compatibility mode (libav) has no AAC decoder, so it stays silent. Pick another audio track, or use the Normal engine / External player.'); }
       try { const d = FR.contentWindow.__avAud && FR.contentWindow.__avAud(); if (d) { const ms = x => x == null ? '?' : Math.round(x * 1000) + 'ms'; al.push('Audio clock: device delay ' + ms(d.out) + ' (seen ' + ms(d.outMin) + '..' + ms(d.outMax) + '), buffer ' + ms(d.base) + ', ' + d.sr + ' Hz, ' + d.st + ', applied ' + ms(d.lat)); } } catch { }
       log.filter(x => /audio/i.test(x)).slice(-3).forEach(x => { aok = false; al.push('Engine: ' + x); });
       if (V.muted || V.volume === 0) { aok = false; al.push('Player volume is muted or 0.'); }
