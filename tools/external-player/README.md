@@ -4,7 +4,7 @@ A browser cannot start programs on your PC, so this one-time helper registers an
 FTP-Flix then opens videos in the player you choose (VLC, mpv, PotPlayer, MPC-HC, anything that takes a URL).
 
 1. Double-click `install-player-helper.bat` once (no admin rights).
-2. In FTP-Flix: player -> **External player** -> **Choose player...** and pick the player's .exe (asked once; the first
+2. In FTP-Flix: player -> **External player** -> **Choose player...** and choose from the list of video players found on your PC (or Browse; asked once; the first
    **Play** also tries to find VLC or mpv by itself).
 3. **Play in external player** opens the video there, at your current position (VLC, mpv and PotPlayer; others start at 0).
 
