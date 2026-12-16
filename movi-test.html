@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Movi test</title>
+<style>body{margin:0;background:#111;color:#eee;font:15px system-ui}main{padding:12px;max-width:900px;margin:auto}input{width:100%;box-sizing:border-box;padding:10px;margin:6px 0;background:#222;color:#eee;border:1px solid #444;border-radius:6px}button{padding:10px 16px;margin-right:8px}movi-player{width:100%;aspect-ratio:16/9;display:block;background:#000;margin-top:10px}pre{white-space:pre-wrap;color:#9c9}</style></head><body><main>
+<h3>Movi player test (third-engine candidate)</h3>
+<p>Paste a direct video link (an http(s) file URL that allows cross-origin reads, or one through your CORS proxy). Check: picture, sound, lip-sync, seeking. Then press Report and send me the text.</p>
+<input id="u" placeholder="https://.../video.mkv"><button id="go">Play</button><button id="rep">Report</button>
+<movi-player id="p" controls></movi-player><pre id="o"></pre>
+<script type="module" src="https://cdn.jsdelivr.net/npm/movi-player@0.4.1/dist/element.js"></script>
+<script>
+const p=document.getElementById('p'),o=document.getElementById('o'),ev=[];
+['loadedmetadata','playing','waiting','stalled','error','ended','seeked'].forEach(n=>p.addEventListener(n,e=>ev.push((performance.now()/1000).toFixed(1)+'s '+n+(e.detail?' '+JSON.stringify(e.detail).slice(0,120):''))));
+go.onclick=()=>{ev.length=0;p.setAttribute('src',u.value.trim());p.setAttribute('autoplay','')};
+rep.onclick=()=>{const q=p.getVideoPlaybackQuality&&p.getVideoPlaybackQuality(),t=['Movi 0.4.1 test',navigator.userAgent,'threads '+navigator.hardwareConcurrency+', mem '+(navigator.deviceMemory||'?')+' GB','WebCodecs '+('VideoDecoder' in window),'src '+(p.getAttribute('src')||'').split('/').pop(),'time '+p.currentTime.toFixed(1)+' / '+(p.duration||0).toFixed(1)+(q?', dropped '+q.droppedVideoFrames+'/'+q.totalVideoFrames:''),...ev.slice(-15)].join('\n');o.textContent=t;navigator.clipboard&&navigator.clipboard.writeText(t).catch(()=>{})};
+</script></main></body></html>
