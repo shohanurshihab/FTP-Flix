@@ -32,9 +32,30 @@ if (-not $exe -or -not (Test-Path $exe)) {
   if ($c) { $exe = $c.Source }
 }
 if (-not $exe) {
-  foreach ($p in @("$env:ProgramFiles\mpv\mpv.exe", "${env:ProgramFiles(x86)}\mpv\mpv.exe", "$env:LOCALAPPDATA\Programs\mpv\mpv.exe", "$env:USERPROFILE\scoop\apps\mpv\current\mpv.exe", 'C:\mpv\mpv.exe')) { if (Test-Path $p) { $exe = $p; break } }
+  $c = Get-Command mpv.com, mpvnet.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($c -and $c.Source -like '*.exe') { $exe = $c.Source }
 }
-if (-not $exe) { Fail "mpv.exe not found. Put its full path on one line in:`n$cfg" }
+if (-not $exe) { # a running mpv tells us where it lives
+  $pr = Get-Process mpv, mpvnet -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+  if ($pr) { $exe = $pr.Path }
+}
+if (-not $exe) { # Windows "App Paths" registrations
+  foreach ($n in 'mpv.exe', 'mpvnet.exe') { foreach ($h in 'HKCU', 'HKLM') {
+    $v = (Get-ItemProperty "${h}:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$n" -ErrorAction SilentlyContinue).'(default)'
+    if ($v -and (Test-Path $v)) { $exe = $v; break } } if ($exe) { break } }
+}
+if (-not $exe) { # common install places, then a shallow search
+  $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:LOCALAPPDATA\Programs", "$env:LOCALAPPDATA\Microsoft\WinGet", "$env:USERPROFILE\scoop\apps", 'C:\ProgramData\chocolatey', 'C:\mpv', "$env:USERPROFILE\Downloads", "$env:USERPROFILE\Desktop", "$env:USERPROFILE\Documents", 'D:\', 'E:\')
+  foreach ($r in $roots) { if ($r -and (Test-Path $r)) {
+    $f = Get-ChildItem -Path $r -Recurse -Depth 4 -Include mpv.exe, mpvnet.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($f) { $exe = $f.FullName; break } } }
+}
+if (-not $exe) { # ask once and remember
+  $d = New-Object System.Windows.Forms.OpenFileDialog
+  $d.Title = 'Find mpv.exe (asked once)'; $d.Filter = 'mpv|mpv.exe;mpvnet.exe|Programs|*.exe'
+  if ($d.ShowDialog() -eq 'OK') { $exe = $d.FileName } else { Fail 'mpv was not found. Install it from https://mpv.io/installation/ and try again.' }
+}
+Set-Content -Path $cfg -Value $exe
 $args2 = '--keep-open=yes'
 if ($start -gt 0) { $args2 += " --start=$start" }
 $args2 += ' -- "' + $url + '"'

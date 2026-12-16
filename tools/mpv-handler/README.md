@@ -10,7 +10,7 @@ The web app's "Open in app" menu has a **Play in mpv** entry; this helper makes 
 
 The link is `ftpmpv://play/<base64url(video URL)>?t=<resume seconds>`. The handler only accepts http/https
 URLs and passes them to mpv after `--`, so a link cannot inject mpv options.
-If mpv is not found, put its full path in `%LOCALAPPDATA%\ftpflix-mpv\mpv-path.txt`.
+The handler looks for mpv (PATH, running process, App Paths, common folders). If it still cannot find it, it opens a file picker once and remembers your choice in `%LOCALAPPDATA%\ftpflix-mpv\mpv-path.txt`.
 
 ## Linux / macOS (not automated)
 Use the "Download playlist (.m3u)" entry and open it with mpv or VLC, or copy the link and run `mpv "<link>"`.
