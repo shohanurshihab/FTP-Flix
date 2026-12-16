@@ -119,7 +119,7 @@ h2{margin:26px 0 10px;font-size:18px}
 <div id="app"></div>
 <div id="pl">
   <video id="v" preload="metadata"></video>
-  <div class="top"><button id="pBack">&#8592; Back</button><div class="tl" id="pTitle"></div><button id="pMoviOff" style="display:none" title="Go back to the automatic engine">Leave Movi</button><button id="pNext" title="Next (N)">Next &#9197;</button></div>
+  <div class="top"><button id="pBack">&#8592; Back</button><div class="tl" id="pTitle"></div><button id="pChange" title="Switch between our player and Movi">Change player</button><button id="pNext" title="Next (N)">Next &#9197;</button></div>
   <div class="msg" id="pMsg"></div>
   <button class="lk" id="pUnlock">&#128274; Locked - click to unlock</button>
   <div class="bot">
@@ -233,6 +233,7 @@ const S = {
   autoNext: LS.get('autoNext', true),
   engine: LS.get('engine', 'auto'),
   proxyVideo: LS.get('proxyVideo', false),
+  helperOk: LS.get('helperOk', false), // the PC external-player helper was set up
   autoIndex: LS.get('autoIndex', true),
   subsOn: LS.get('subsOn', true),
   avSync: LS.get('avSync', 0),         // default picture offset (s) for shows without their own
@@ -983,7 +984,7 @@ function openExternal(url, t0) {
     toast('Open the downloaded ' + base.slice(0, 30) + '.m3u file with your player');
   };
   const copy = () => navigator.clipboard.writeText(url).then(() => toast('Link copied - paste it into your player (Open network stream)'), () => prompt('Copy link:', url));
-  const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'External player'));
+  const box = el('div', { class: 'box', style: 'width:min(560px,92vw)' }, el('h3', { style: 'margin-top:0' }, 'External player'));
   const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
   const opt = (t, sub, fn) => box.append(el('div', { class: 'opt', onclick: () => { m.remove(); fn(); } }, el('b', {}, t), el('span', { class: 'mu' }, sub)));
   if (ios) {
@@ -992,9 +993,22 @@ function openExternal(url, t0) {
     opt('nPlayer', 'Open', () => location.href = 'nplayer-' + url);
   } else { // desktop: the helper (tools/external-player) starts the player you chose
     const b64 = btoa(unescape(encodeURIComponent(url))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    opt('Play in external player', 'the player you chose' + (at ? ', from ' + fmtTime(at) : ''), () => { location.href = 'ftpplay://play/' + b64 + (at ? '?t=' + at : ''); toast('If nothing opens, install the helper below (once)'); });
+    const dl = './tools/external-player/install-player-helper.bat';
+    const step = (n, ...k) => el('li', { style: 'margin:6px 0' }, ...k);
+    const setup = el('details', { class: 'set', style: 'border:2px solid var(--ac);border-radius:10px;padding:10px 12px;margin:6px 0 10px;background:var(--sf2)', open: S.helperOk ? null : '' },
+      el('summary', { style: 'cursor:pointer;font-weight:700' }, S.helperOk ? 'Helper set up (tap to see the steps again)' : 'First time? Install the helper (needed once on this PC)'),
+      el('div', { class: 'mu', style: 'margin:8px 0 4px' }, 'A web page cannot start programs on your PC. This small helper does it for you; it only opens http/https video links.'),
+      el('ol', { style: 'padding-left:20px;margin:6px 0;line-height:1.35' },
+        step(1, el('b', {}, 'Download '), el('a', { href: dl, download: '', style: 'text-decoration:underline' }, 'install-player-helper.bat'), ' (about 5 KB).'),
+        step(2, el('b', {}, 'Run it: '), 'open your Downloads folder and double-click the file. If Windows says "Windows protected your PC", click ', el('b', {}, 'More info'), ' then ', el('b', {}, 'Run anyway'), ' (the file is not signed). No admin rights are needed.'),
+        step(3, el('b', {}, 'Wait 2-5 seconds: '), 'a black window appears and ends with ', el('b', {}, 'Done.'), ' Press any key to close it. If it shows red text, send me that text.'),
+        step(4, el('b', {}, 'Choose your player (once): '), 'come back here, press ', el('b', {}, 'Choose player...'), ', select VLC, mpv, PotPlayer or similar in the list and press ', el('b', {}, 'Use this'), '. Not listed? press Browse.'),
+        step(5, el('b', {}, 'Play: '), 'press ', el('b', {}, 'Play in external player'), '. The first time the browser asks to open "ftpplay" - tick ', el('b', {}, 'Always allow'), ' and press Open. The player window opens in 2-5 seconds, then needs a few more seconds to start the video from the server.')),
+      el('div', { class: 'mu', style: 'margin-top:6px' }, 'Nothing opens? Check the small icon at the right of the address bar (a blocked pop-up), run the .bat again, or look at ', el('code', {}, '%LOCALAPPDATA%\\ftpflix-mpv\\last.txt'), '. After an update of FTP-Flix you only need to run the .bat again if this page tells you so.'),
+      el('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px;cursor:pointer' }, el('input', { type: 'checkbox', checked: S.helperOk ? '' : null, onchange: e => { S.helperOk = e.target.checked; save('helperOk'); } }), 'I have done this (collapse the steps next time)'));
+    box.append(setup);
+    opt('Play in external player', 'the player you chose' + (at ? ', from ' + fmtTime(at) : ''), () => { location.href = 'ftpplay://play/' + b64 + (at ? '?t=' + at : ''); toast('Opening your player... allow the browser prompt, wait a few seconds'); });
     opt('Choose player...', 'VLC, mpv, PotPlayer, MPC-HC ...', () => { location.href = 'ftpplay://choose'; });
-    box.append(el('a', { class: 'mu', href: './tools/external-player/install-player-helper.bat', download: '', style: 'display:block;margin:4px 0 8px;text-decoration:underline' }, 'Download the helper (Windows, run once)'));
     opt('Download playlist (.m3u)', 'no helper needed, opens in VLC', m3u);
   }
   opt('Copy link', 'paste into any player', copy);
@@ -1155,19 +1169,38 @@ const Player = (() => {
   // Movi (beta): a separate engine with its own controls, loaded from a CDN on first use. Never chosen automatically.
   let MV = null, moviP = null, moviT = 0;
   const MOVI_URL = 'https://cdn.jsdelivr.net/npm/movi-player@0.4.1/dist/element.js';
-  function destroyMV() { clearTimeout(moviT); const m = MV; MV = null; P.classList.remove('movi'); $('#pMoviOff').style.display = 'none'; if (m) { try { m.pause(); } catch {} m.remove(); } }
-  function leaveMovi(why) { if (why) toast(why); S.engine = 'auto'; save('engine'); engSel.value = 'auto'; if (!st) return; const at = (MV && MV.currentTime) || 0, eng = pickEngine(cur().name); st.tries = { compat: eng === 'compat', native: eng === 'native', proxy: false }; st.resumed = false; begin(eng, cur().url, at); }
+  function destroyMV() { clearTimeout(moviT); const m = MV; MV = null; P.classList.remove('movi'); if (m) { try { m.pause(); } catch {} m.remove(); } }
+  const playerName = () => S.engine === 'movi' ? 'Movi' : 'Our player';
+  // The choice is sticky: it stays until the person changes it (also saved for the next video).
+  function usePlayer(kind) {
+    const at = ((MV && MV.currentTime) || (V && V.currentTime) || 0);
+    S.engine = kind === 'movi' ? 'movi' : 'auto'; save('engine'); engSel.value = S.engine; $('#pChange').textContent = 'Change player'; if (!st) return;
+    const eng = pickEngine(cur().name); st.tries = { compat: eng === 'compat', native: eng === 'native', proxy: false }; st.resumed = false; begin(eng, cur().url, at);
+  }
+  function moviFail(why) { // Movi stays selected; offer the way out instead of silently switching
+    const at = (MV && MV.currentTime) || 0; destroyMV(); if (!st) return;
+    const b1 = el('button', { class: 'pri', onclick: () => usePlayer('auto') }, 'Use our player'), b2 = el('button', { class: 'pri', onclick: () => openExternal(cur().url, at) }, 'External player'), b3 = el('button', { onclick: () => begin('movi', cur().url, at) }, 'Retry Movi');
+    msg(el('div', {}, 'Movi could not play this file' + (why ? ' (' + why + ')' : '') + '.', el('br'), b1, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
+  }
+  function changePlayer() {
+    const box = el('div', { class: 'box' }, el('h3', { style: 'margin-top:0' }, 'Change player'), el('div', { class: 'mu', style: 'margin-bottom:8px' }, 'Your choice stays until you change it here.'));
+    const m = el('div', { class: 'modal', style: 'z-index:300', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
+    const mk = (kind, t, sub) => box.append(el('div', { class: 'opt', style: ((kind === 'movi') === (S.engine === 'movi') ? 'outline:2px solid var(--ac)' : ''), onclick: () => { m.remove(); if ((kind === 'movi') !== (S.engine === 'movi')) usePlayer(kind); } }, el('b', {}, t + ((kind === 'movi') === (S.engine === 'movi') ? '  (current)' : '')), el('span', { class: 'mu' }, sub)));
+    mk('movi', 'Movi player (beta)', 'plays most files, own controls');
+    mk('auto', 'Our player', 'tuned for your servers, subtitles, audio and sync');
+    box.append(el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
+  }
   async function beginMovi(url, at) {
     msg('Loading Movi...');
-    try { await (moviP = moviP || import(window.__MOVI_URL || MOVI_URL).catch(e => { moviP = null; throw e; })); } catch { return leaveMovi('Could not load Movi (CDN unreachable). Back to automatic.'); }
+    try { await (moviP = moviP || import(window.__MOVI_URL || MOVI_URL).catch(e => { moviP = null; throw e; })); } catch { return moviFail('could not be downloaded; check the internet connection'); }
     if (!st || S.engine !== 'movi') return;
     NV.pause(); NV.removeAttribute('src'); NV.load(); NV.style.display = 'none'; destroyAV(); V = NV; st.emb = null; refreshEmbedded();
     const m = document.createElement('movi-player'); m.setAttribute('controls', ''); m.setAttribute('autoplay', ''); m.setAttribute('fallback', 'native'); m.setAttribute('src', playable(url));
-    m.addEventListener('error', () => { if (MV === m && !swapping) leaveMovi('Movi could not play this file. Back to automatic.'); });
+    m.addEventListener('error', () => { if (MV === m && !swapping) moviFail('error'); });
     m.addEventListener('ended', () => { if (MV === m) next(); });
     m.addEventListener('loadedmetadata', () => { hideMsg(); if (at > 1) { try { m.currentTime = at; } catch {} if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
-    NV.before(m); MV = m; P.classList.add('movi'); $('#pMoviOff').style.display = '';
-    moviT = setTimeout(() => { if (MV === m && !(m.currentTime > 0.3)) leaveMovi('Movi did not start. Back to automatic.'); }, 25000); // it can stall silently on some codecs
+    NV.before(m); MV = m; P.classList.add('movi');
+    moviT = setTimeout(() => { if (MV === m && !(m.currentTime > 0.3)) moviFail('did not start'); }, 25000); // it can stall silently on some codecs
   }
   async function begin(eng, url, at) {
     if (!st) return;
@@ -1218,8 +1251,8 @@ const Player = (() => {
   function showFail(why) {
     try { V.pause(); } catch {}
     try { const u = cur().url; gone(u).then(g => { if (g) libMissing(u); }); } catch {}
-    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'External player'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
-    msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
+    const b0 = el('button', { class: 'pri', onclick: () => usePlayer('movi') }, 'Play with Movi'), b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'External player'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
+    msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b0, ' ', b, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
   function onerr(ev) {
     if (swapping || !st) return;
@@ -1353,7 +1386,7 @@ const Player = (() => {
   };
   audSel.onchange = () => { if (isAV()) { st.audId = +audSel.value; AV.setAudioTrack(+audSel.value).catch(() => {}); } else if (audioOk) [...NV.audioTracks].forEach((t, i) => t.enabled = i === +audSel.value); };
   subSel.onchange = () => { if (st) st.subTouched = true; applySub(); };
-  $('#pMoviOff').onclick = () => leaveMovi();
+  $('#pChange').onclick = changePlayer;
   engSel.onchange = () => { S.engine = engSel.value; save('engine'); if (!st) return; const eng = pickEngine(cur().name); st.tries = { compat: eng === 'compat', native: eng === 'native', proxy: false }; st.resumed = false; begin(eng, cur().url, V.currentTime); };
   async function switchServer() {
     const alts = alternates(st.movie);
