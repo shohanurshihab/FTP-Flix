@@ -69,3 +69,6 @@ export default { async fetch(req) {
 ## Rebuilding from scratch
 See `docs/PLAYER-FROM-SCRATCH.md` (build order, engine patches, traps), `docs/engine-patches.diff` and `docs/test-kit/`. History of every fix: `HANDOFF.md`.
 
+
+- **Movi engine (beta)**: pick *Movi (beta)* in Tools > Engine. Loads movi-player 0.4.1 from jsdelivr on first use, shows its own controls (`Leave Movi` returns to Auto), saves progress and resume like the other engines. Never chosen automatically; falls back to Auto if it errors or does not start within 25 s. `movi-test.html` is a standalone test page for it. Tested in headless Chromium only: plays H.264/10-bit/E-AC3 files, stalls on HEVC/MPEG-4 there.
+- **Play in mpv**: see `tools/mpv-handler/README.md`.

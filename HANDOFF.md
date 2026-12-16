@@ -94,3 +94,7 @@ Each entry: symptom -> cause -> fix. Use it to recognise a regression quickly.
 
 ## Rebuild guide
 `docs/PLAYER-FROM-SCRATCH.md` is the one-shot spec for rebuilding this app; `docs/engine-patches.diff` applies to the stock avbridge bundle (`patch -p1`, result is byte-identical to `element-browser.js`); `docs/test-kit/` holds the sample generator and the A/V sync measurer. Keep the three in step when the engine changes (regenerate the diff with `git diff <first element-browser.js commit> HEAD -- element-browser.js`).
+
+
+## Movi engine (beta, added 2026-12-16)
+`begin('movi', ...)` mounts a `<movi-player controls>` inside `#pl` (class `movi` hides our bottom bar; `Leave Movi` button in the top bar). `MV` holds the element; `saveProg` reads `MV || V`. Guards: `checkSilent`, the audio auto-switch and the multi-audio MP4 switch ignore Movi mode. Never auto-selected (`pickEngine` returns movi only if `S.engine==='movi'`). 25 s watchdog and the `error` event call `leaveMovi()`. Test hook: `window.__MOVI_URL` overrides the CDN URL (module must be served with CORS and a JS MIME type). Not integrated with our subtitle/audio menus: Movi uses its own.

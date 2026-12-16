@@ -65,6 +65,8 @@ h2{margin:26px 0 10px;font-size:18px}
 /* player */
 #pl{position:fixed;inset:0;background:#000;z-index:100;display:none;user-select:none}
 #pl.show{display:block}
+#pl movi-player{position:absolute;inset:0;display:block;width:100%;height:100%;background:#000}
+#pl.movi .bot{display:none}
 #pl video,#pl avbridge-video{display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #pl video::cue{font-size:var(--cue,100%)}
 #embSub{position:absolute;left:6%;right:6%;bottom:11%;text-align:center;pointer-events:none;color:#fff;font-weight:600;font-size:calc(clamp(15px,2.3vw,32px) * var(--cs,1));line-height:1.25;white-space:pre-line;text-shadow:0 0 3px #000,0 0 3px #000,1px 1px 3px #000,-1px -1px 3px #000;z-index:2}
@@ -117,7 +119,7 @@ h2{margin:26px 0 10px;font-size:18px}
 <div id="app"></div>
 <div id="pl">
   <video id="v" preload="metadata"></video>
-  <div class="top"><button id="pBack">&#8592; Back</button><div class="tl" id="pTitle"></div><button id="pNext" title="Next (N)">Next &#9197;</button></div>
+  <div class="top"><button id="pBack">&#8592; Back</button><div class="tl" id="pTitle"></div><button id="pMoviOff" style="display:none" title="Go back to the automatic engine">Leave Movi</button><button id="pNext" title="Next (N)">Next &#9197;</button></div>
   <div class="msg" id="pMsg"></div>
   <button class="lk" id="pUnlock">&#128274; Locked - click to unlock</button>
   <div class="bot">
@@ -143,7 +145,7 @@ h2{margin:26px 0 10px;font-size:18px}
         <button id="pSz" title="Subtitle size">Aa</button><button id="pSF" title="Load a subtitle file from your device">+ Sub file</button>
         <input type="file" id="subFile" accept=".srt,.vtt,.ass,.ssa" hidden></div>
       <div class="grp"><label>Audio</label><select id="pAud" title="Audio track"></select><button id="pAM2" title="Picture earlier by 250 ms">«</button><button id="pAM" title="Sound comes too early? Show the picture earlier (-50 ms)">Picture -50ms</button><button id="pAP" title="Sound comes too late? Show the picture later (+50 ms)">Picture +50ms</button><button id="pAP2" title="Picture later by 250 ms">»</button><button id="pAV" title="Type an exact value in ms. Saved for this show">Sync</button></div>
-      <div class="grp"><label>Engine</label><select id="pEng" title="Auto tries the normal player first, then compatibility mode"><option value="auto">Auto</option><option value="native">Normal (fast)</option><option value="compat">Compatible (any codec)</option></select></div>
+      <div class="grp"><label>Engine</label><select id="pEng" title="Auto tries the normal player first, then compatibility mode"><option value="auto">Auto</option><option value="native">Normal (fast)</option><option value="compat">Compatible (any codec)</option><option value="movi">Movi (beta)</option></select></div>
       <div class="grp"><label>Speed</label><select id="pSpd" title="Speed"></select></div>
       <div class="grp"><label>Picture</label><button id="pAsp" title="Aspect: Fit / Fill / Zoom">Fit</button><button id="pPip" title="Picture in picture">PiP</button></div>
       <div class="grp"><label>More</label><button id="pLock" title="Lock controls">&#128274; Lock</button><button id="pShare">Share</button><button id="pExt" title="Open in VLC, Infuse, MX Player or copy the link">Open in app</button><button id="pDiag" title="Explain why video, sound or subtitles are missing">Why no sound/subs?</button></div>
@@ -1024,10 +1026,10 @@ const Player = (() => {
   const wake = () => { P.classList.remove('idle'); clearTimeout(idle); idle = setTimeout(() => !V.paused && !panel.classList.contains('open') && P.classList.add('idle'), 3000); };
   const cur = () => st.vids[st.idx];
   const saveProg = () => {
-    if (!st || !V.duration) return;
+    const X = MV || V; if (!st || !X.duration) return;
     const u = cur().url;
-    if (V.currentTime / V.duration > 0.95) { S.done[u] = 1; delete S.prog[u]; if (st.vids.length === 1) S.done[st.movie.u] = 1; }
-    else if (V.currentTime > 5) S.prog[u] = { t: V.currentTime, d: V.duration };
+    if (X.currentTime / X.duration > 0.95) { S.done[u] = 1; delete S.prog[u]; if (st.vids.length === 1) S.done[st.movie.u] = 1; }
+    else if (X.currentTime > 5) S.prog[u] = { t: X.currentTime, d: X.duration };
     S.recent[st.movie.u] = { m: st.movie, ep: u, ts: Date.now() };
     save('prog'); save('done'); save('recent');
   };
@@ -1134,7 +1136,7 @@ const Player = (() => {
   }
 
   /* --- engines: native <video> first, avbridge ("compatible") for MKV/AVI/HEVC/AC3/DTS ... --- */
-  const pickEngine = name => S.engine === 'native' ? 'native' : S.engine === 'compat' ? 'compat' : (COMPAT_EXT.has(Names.ext(name)) ? 'compat' : 'native');
+  const pickEngine = name => S.engine === 'movi' ? 'movi' : S.engine === 'native' ? 'native' : S.engine === 'compat' ? 'compat' : (COMPAT_EXT.has(Names.ext(name)) ? 'compat' : 'native');
   // the compatibility player runs inside a hidden same-origin frame: removing the frame frees its workers and wasm memory
   let FR = null;
   async function makeAV() {
@@ -1152,8 +1154,27 @@ const Player = (() => {
     e.addEventListener('error', onerr); e.addEventListener('click', closePanel);
     e.addEventListener('trackschange', () => { refreshAudio(); refreshEmbedded(); });
   }
+  // Movi (beta): a separate engine with its own controls, loaded from a CDN on first use. Never chosen automatically.
+  let MV = null, moviP = null, moviT = 0;
+  const MOVI_URL = 'https://cdn.jsdelivr.net/npm/movi-player@0.4.1/dist/element.js';
+  function destroyMV() { clearTimeout(moviT); const m = MV; MV = null; P.classList.remove('movi'); $('#pMoviOff').style.display = 'none'; if (m) { try { m.pause(); } catch {} m.remove(); } }
+  function leaveMovi(why) { if (why) toast(why); S.engine = 'auto'; save('engine'); engSel.value = 'auto'; if (!st) return; const at = (MV && MV.currentTime) || 0, eng = pickEngine(cur().name); st.tries = { compat: eng === 'compat', native: eng === 'native', proxy: false }; st.resumed = false; begin(eng, cur().url, at); }
+  async function beginMovi(url, at) {
+    msg('Loading Movi...');
+    try { await (moviP = moviP || import(window.__MOVI_URL || MOVI_URL).catch(e => { moviP = null; throw e; })); } catch { return leaveMovi('Could not load Movi (CDN unreachable). Back to automatic.'); }
+    if (!st || S.engine !== 'movi') return;
+    NV.pause(); NV.removeAttribute('src'); NV.load(); NV.style.display = 'none'; destroyAV(); V = NV; st.emb = null; refreshEmbedded();
+    const m = document.createElement('movi-player'); m.setAttribute('controls', ''); m.setAttribute('autoplay', ''); m.setAttribute('fallback', 'native'); m.setAttribute('src', playable(url));
+    m.addEventListener('error', () => { if (MV === m && !swapping) leaveMovi('Movi could not play this file. Back to automatic.'); });
+    m.addEventListener('ended', () => { if (MV === m) next(); });
+    m.addEventListener('loadedmetadata', () => { hideMsg(); if (at > 1) { try { m.currentTime = at; } catch {} if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
+    NV.before(m); MV = m; P.classList.add('movi'); $('#pMoviOff').style.display = '';
+    moviT = setTimeout(() => { if (MV === m && !(m.currentTime > 0.3)) leaveMovi('Movi did not start. Back to automatic.'); }, 25000); // it can stall silently on some codecs
+  }
   async function begin(eng, url, at) {
     if (!st) return;
+    destroyMV();
+    if (eng === 'movi') { swapping = true; try { await beginMovi(url, at); } finally { swapping = false; } return; }
     swapping = true; hideMsg(); clearTimeout(silentT); clearTimeout(wd); st.enSet = false;
     try {
       if (eng === 'compat') {
@@ -1208,7 +1229,7 @@ const Player = (() => {
     fail(isAV() ? (ev && ev.detail && ev.detail.error && ev.detail.error.message) || 'compatibility error' : (NV.error && NV.error.message) || 'unsupported format');
   }
   function checkSilent() { // Chrome plays AC3/DTS files without sound and without any error
-    if (!st || isAV() || NV.paused || st.tries.compat || S.engine === 'native' || NV.muted) return;
+    if (!st || isAV() || MV || NV.paused || st.tries.compat || S.engine === 'native' || NV.muted) return;
     if (NV.webkitAudioDecodedByteCount === 0 && NV.webkitVideoDecodedByteCount > 0 && NV.currentTime > 1.5) { st.tries.compat = true; toast('The browser cannot decode this audio. Switching to compatibility mode...'); begin('compat', cur().url, NV.currentTime); }
   }
 
@@ -1219,7 +1240,7 @@ const Player = (() => {
     st.cands = []; st.subTouched = false; st.embAuto = false; embK = -1; embLoop(); st.mp4 = null; st.mp4a = null;
     if (/\.(mp4|m4v|mov)$/i.test(v.name)) mp4Subs(playable(v.url)).then(meta => { if (st && cur() === v && meta.audio && meta.audio.length) { st.mp4a = meta.audio; st.enSet = false; refreshAudio();
       // Chrome cannot switch audio tracks of a normal MP4: the compatibility player can
-      if (meta.audio.length > 1 && !isAV() && !(NV.audioTracks && NV.audioTracks.length > 1) && !st.audSwitched) { st.audSwitched = true; st.tries.compat = true; begin('compat', v.url, NV.currentTime || 0); } } if (st && cur() === v && meta.length) { st.mp4 = { meta, cues: meta.map(() => []) }; if (!st.emb || !st.emb.meta.length) { st.emb = st.mp4; refreshEmbedded(); } } });
+      if (meta.audio.length > 1 && !isAV() && !MV && S.engine !== 'movi' && !(NV.audioTracks && NV.audioTracks.length > 1) && !st.audSwitched) { st.audSwitched = true; st.tries.compat = true; begin('compat', v.url, NV.currentTime || 0); } } if (st && cur() === v && meta.length) { st.mp4 = { meta, cues: meta.map(() => []) }; if (!st.emb || !st.emb.meta.length) { st.emb = st.mp4; refreshEmbedded(); } } });
     if (st.folder) subsFor(st.folder, v).then(c => { if (st && cur() === v) { st.cands = c; if (!st.subTouched) setSubs(); } }).catch(() => {});
     subSel.replaceChildren(el('option', { value: '' }, 'Subtitles: off')); audSel.replaceChildren(el('option', {}, 'Audio: default'));
     const p = S.prog[v.url]; let at = st.startAt; st.startAt = null; st.resumed = false;
@@ -1236,7 +1257,7 @@ const Player = (() => {
   function diagData() {
     const v = cur(), isa = isAV(), R = [], sec = (t, ok, lines) => R.push({ t, ok, lines });
     const log = isa && FR ? ((() => { try { return FR.contentWindow.__log || []; } catch { return []; } })()) : [];
-    const mode = isa ? 'Compatibility player (' + (AV.strategy || '?') + ')' : 'Normal browser player';
+    const mode = MV ? 'Movi (beta)' : isa ? 'Compatibility player (' + (AV.strategy || '?') + ')' : 'Normal browser player';
     const head = [v.name, 'Mode: ' + mode, 'Server: ' + host(v.url) + (mixed(v.url) ? ' (http server read through the proxy)' : ''), 'Played: ' + fmtTime(V.currentTime) + ' / ' + fmtTime(V.duration)];
     // video
     const vl = []; let vok = true;
@@ -1293,7 +1314,7 @@ const Player = (() => {
     saveProg(); clearInterval(tick); clearInterval(embT); embK = -1; embBox.textContent = ''; clearTimeout(wd); clearTimeout(silentT); hideMsg();
     st = null; swapping = true;
     try { V.pause(); NV.pause(); } catch {}
-    destroyAV(); V = NV; NV.style.display = ''; NV.removeAttribute('src'); NV.load();
+    destroyMV(); destroyAV(); V = NV; NV.style.display = ''; NV.removeAttribute('src'); NV.load();
     if (document.fullscreenElement) document.exitFullscreen();
     closePanel(); P.classList.remove('show'); swapping = false; render();
   }
@@ -1330,10 +1351,11 @@ const Player = (() => {
   vol.oninput = () => { V.volume = vol.value / 100; V.muted = false; };
   seek.oninput = () => { if (V.duration) V.currentTime = seek.value / 1000 * V.duration; };
   audSel.onmousedown = () => {
-    if (!audioOk && !isAV() && st && !st.tries.compat && S.engine !== 'native') { st.tries.compat = true; toast('Switching to compatibility mode to list audio tracks...'); begin('compat', cur().url, V.currentTime); }
+    if (!audioOk && !isAV() && !MV && st && !st.tries.compat && S.engine !== 'native') { st.tries.compat = true; toast('Switching to compatibility mode to list audio tracks...'); begin('compat', cur().url, V.currentTime); }
   };
   audSel.onchange = () => { if (isAV()) { st.audId = +audSel.value; AV.setAudioTrack(+audSel.value).catch(() => {}); } else if (audioOk) [...NV.audioTracks].forEach((t, i) => t.enabled = i === +audSel.value); };
   subSel.onchange = () => { if (st) st.subTouched = true; applySub(); };
+  $('#pMoviOff').onclick = () => leaveMovi();
   engSel.onchange = () => { S.engine = engSel.value; save('engine'); if (!st) return; const eng = pickEngine(cur().name); st.tries = { compat: eng === 'compat', native: eng === 'native', proxy: false }; st.resumed = false; begin(eng, cur().url, V.currentTime); };
   async function switchServer() {
     const alts = alternates(st.movie);
