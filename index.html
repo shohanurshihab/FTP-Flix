@@ -965,7 +965,8 @@ const toVtt = (cues, off) => 'WEBVTT\n\n' + cues.map(c => vttTime(c.s + off) + '
 const epKey = n => { const m = n.match(/s(\d{1,2})e(\d{1,3})/i) || n.match(/(\d{1,2})x(\d{2,3})/i); return m ? (+m[1]) + 'x' + (+m[2]) : Names.norm(Names.base(n)); };
 
 /* ---------- open in an external app (VLC, Infuse, MX Player ...) ---------- */
-function openExternal(url) {
+function openExternal(url, t0) {
+  const at = Math.floor(t0 > 5 ? t0 : 0); // resume position in seconds
   try { $('#v').pause(); const a = $('avbridge-video'); if (a && a.pause) a.pause(); } catch {}
   const ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), android = /Android/.test(ua);
   const enc = encodeURIComponent(url), proto = url.split(':')[0];
@@ -976,7 +977,7 @@ function openExternal(url) {
   const nm = (() => { try { return decodeURIComponent(url.split('?')[0].split('/').pop()); } catch { return 'video'; } })();
   const m3u = () => { // a playlist file opens in VLC through the file association: works on Windows, where vlc:// links do nothing
     const base = Names.base(nm).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 80) || 'video';
-    const a = el('a', { href: URL.createObjectURL(new Blob(['#EXTM3U\n#EXTINF:-1,' + nm + '\n' + url + '\n'], { type: 'audio/x-mpegurl' })), download: base + '.m3u' });
+    const a = el('a', { href: URL.createObjectURL(new Blob(['#EXTM3U\n#EXTINF:-1,' + nm + '\n' + (at ? '#EXTVLCOPT:start-time=' + at + '\n' : '') + url + '\n'], { type: 'audio/x-mpegurl' })), download: base + '.m3u' });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     toast('Open the downloaded ' + base.slice(0, 30) + '.m3u file with VLC');
   };
@@ -994,6 +995,8 @@ function openExternal(url) {
   const m = el('div', { class: 'modal', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
   box.append(el('div', { class: 'opt', onclick: () => { m3u(); m.remove(); } }, el('b', {}, 'Play in VLC'), el('span', { class: 'mu' }, 'downloads a small .m3u file, open it')),
     el('div', { class: 'opt', onclick: () => { navigator.clipboard.writeText(url).then(() => toast('Link copied - in VLC press Ctrl+N and paste'), () => prompt('Copy link:', url)); m.remove(); } }, el('b', {}, 'Copy link'), el('span', { class: 'mu' }, 'VLC: Ctrl+N, paste')),
+    el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'mpv://play/' + btoa(unescape(encodeURIComponent(url))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') + (at ? '?t=' + at : ''); } }, el('b', {}, 'Play in mpv'), el('span', { class: 'mu' }, 'needs the one-time helper')),
+    el('a', { class: 'mu', href: './tools/mpv-handler/install-mpv-handler.bat', download: '', style: 'display:block;margin:4px 0 6px;text-decoration:underline' }, 'Download the mpv helper (Windows, run once)'),
     el('div', { class: 'opt', onclick: () => { m.remove(); location.href = 'vlc://' + url; } }, el('b', {}, 'vlc:// link'), el('span', { class: 'mu' }, 'only if you installed a handler')),
     el('button', { onclick: () => m.remove(), style: 'margin-top:8px' }, 'Close'));
 }
@@ -1196,7 +1199,7 @@ const Player = (() => {
   function showFail(why) {
     try { V.pause(); } catch {}
     try { const u = cur().url; gone(u).then(g => { if (g) libMissing(u); }); } catch {}
-    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url) }, 'Open in VLC / other app'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
+    const b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'Open in VLC / other app'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
     msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
   function onerr(ev) {
@@ -1271,6 +1274,9 @@ const Player = (() => {
     if (embK >= 0 && !embCues().length && V.currentTime > 20) { sok = false; sl.push('The selected embedded track has no lines yet. Embedded lines are read while the video plays; if it stays empty the track may be image-based or empty.'); }
     const sv = subSel.value; sl.push('Showing: ' + (sv === '' ? 'nothing (subtitles off)' : subSel.selectedOptions[0].textContent));
     sec('Subtitles', sok, sl);
+    const nav = navigator, dev = ['Device: ' + (nav.userAgentData && nav.userAgentData.platform ? nav.userAgentData.platform + ' / ' : '') + nav.userAgent.slice(0, 160), 'CPU threads: ' + (nav.hardwareConcurrency || '?') + ', memory hint: ' + (nav.deviceMemory ? '>=' + nav.deviceMemory + ' GB' : '?') + ', screen ' + screen.width + 'x' + screen.height + ' @' + (devicePixelRatio || 1) + 'x', 'WebCodecs: ' + ('VideoDecoder' in window ? 'yes' : 'no') + ', MSE: ' + (('MediaSource' in window || 'ManagedMediaSource' in window) ? 'yes' : 'no') + ', connection: ' + ((nav.connection && (nav.connection.effectiveType + ' ' + (nav.connection.downlink || '?') + ' Mbps')) || '?')];
+    try { const q = V.getVideoPlaybackQuality && V.getVideoPlaybackQuality(); if (q) dev.push('Frames: ' + q.totalVideoFrames + ' shown, ' + q.droppedVideoFrames + ' dropped'); } catch { }
+    head.push(...dev);
     return { head, R, log };
   }
   function showDiag() {
@@ -1279,7 +1285,7 @@ const Player = (() => {
     const box = el('div', { class: 'box', style: 'max-width:620px;max-height:80vh;overflow:auto' }, el('h3', { style: 'margin-top:0' }, 'Why no sound / video / subtitles?'),
       el('div', { class: 'mu', style: 'margin-bottom:10px;word-break:break-all' }, d.head.map(x => el('div', {}, x))),
       ...d.R.map(r => el('div', { class: 'set' }, el('b', { style: 'color:' + (r.ok ? '#6c6' : '#f77') }, (r.ok ? 'OK  ' : 'PROBLEM  ') + r.t), el('div', { style: 'white-space:pre-wrap;font-size:13px;margin-top:4px' }, r.lines.join('\n')))),
-      el('div', { class: 'btns', style: 'margin-top:10px' }, el('button', { onclick: () => navigator.clipboard.writeText(text).then(() => toast('Report copied'), () => prompt('Copy:', text)) }, 'Copy report'), el('button', { class: 'pri', onclick: () => m.remove() }, 'Close')));
+      el('div', { class: 'btns', style: 'margin-top:10px' }, el('button', { onclick: () => navigator.clipboard.writeText(text).then(() => toast('Report copied'), () => prompt('Copy:', text)) }, 'Copy report'), navigator.share ? el('button', { onclick: () => navigator.share({ title: 'FTP-Flix report', text }).catch(() => {}) }, 'Share') : '', el('button', { class: 'pri', onclick: () => m.remove() }, 'Close')));
     const m = el('div', { class: 'modal', style: 'z-index:300', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
   }
   function teardown() {
@@ -1371,7 +1377,7 @@ const Player = (() => {
   $('#pLock').onclick = () => { closePanel(); P.classList.add('locked'); showUnlock(); };
   $('#pUnlock').onclick = e => { e.stopPropagation(); P.classList.remove('locked'); $('#pUnlock').classList.remove('vis'); wake(); };
   P.addEventListener('click', e => { if (locked() && e.target.id !== 'pUnlock') showUnlock(); });
-  $('#pExt').onclick = () => openExternal(cur().url);
+  $('#pExt').onclick = () => openExternal(cur().url, V.currentTime);
   $('#pDiag').onclick = () => { closePanel(); showDiag(); };
   $('#pShare').onclick = () => { const u = cur().url; navigator.share ? navigator.share({ title: st.movie.t, url: u }).catch(() => {}) : navigator.clipboard.writeText(u).then(() => toast('Link copied')); };
   $('#pPip').onclick = () => { const e = isAV() ? (AV.videoElement || AV) : NV; document.pictureInPictureElement ? document.exitPictureInPicture() : e.requestPictureInPicture && e.requestPictureInPicture().catch(() => msg('Picture in picture is not available here')); };
