@@ -105,3 +105,6 @@ Symptom (user, Chrome, no CORS extension): compatibility mode and Movi cannot re
 - `viaProxy(url)` builds the proxied link as `.../video.<ext>?url=...`. Reason: with a bare `/?url=...` the engine could not tell the container and the hybrid (E-AC3) engine failed to start ('hybrid failed (undefined)'). The proxy ignores the path. `playable()` (mixed content) uses it too.
 - The diagnostics report has an 'Attempts' section listing what failed before (compat error, proxy retry, normal player) plus the last engine log lines.
 - Test: `range-server.js` copy without Access-Control-Allow-Origin (port 8105) + a proxy that adds CORS (8106); E-AC3 and 10-bit files then play in the hybrid engine (and in Movi).
+
+### Proxy must support Range (found 2026-12-17)
+Real report: 'libav HTTP reader ... does not support HTTP Range requests (server returned 200 for a Range probe)' and 'probe took 502487ms'. The deployed Worker was the old README version that does not forward `Range`. Now: `proxyRange(url)` checks for a 206 before using the proxy for video; if not, the player stops at once with 'Update proxy' (modal `workerHelp()` with the code in `docs/cloudflare-worker.js`) instead of downloading the whole file. Settings > CORS proxy has Test proxy / New Worker code. The result is cached per proxy+origin host so a server without Range cannot mark the proxy as old.

@@ -337,6 +337,34 @@ async function directOk(url) { // true if a cross-origin read of the file works 
   const c = new AbortController(), tm = setTimeout(() => c.abort(), 8000);
   try { const r = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: c.signal }); try { c.abort(); } catch {} return r.status < 500; } catch { return false; } finally { clearTimeout(tm); }
 }
+const WORKER_CODE = "// CORS proxy for FTP-Flix with video Range support. Paste into a Cloudflare Worker (Edit code), Deploy.\n// Use https://YOUR-WORKER.workers.dev/?url={url} as the proxy in FTP-Flix > Settings.\nexport default { async fetch(req) {\n  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,HEAD,OPTIONS', 'Access-Control-Expose-Headers': 'Content-Length,Content-Range,Accept-Ranges,Content-Type' };\n  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });\n  const u = new URL(req.url).searchParams.get('url');\n  if (!u) return new Response('CORS proxy ready. Use ?url=https://...', { headers: cors });\n  const h = { 'User-Agent': 'Mozilla/5.0' }; const rg = req.headers.get('Range'); if (rg) h['Range'] = rg;   // forward Range: needed for 206 Partial Content\n  const r = await fetch(u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: h, redirect: 'follow' });\n  const out = new Headers();\n  for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified', 'etag']) { const v = r.headers.get(k); if (v) out.set(k, v); }\n  if (!out.has('accept-ranges')) out.set('accept-ranges', 'bytes');\n  for (const k in cors) out.set(k, cors[k]);\n  return new Response(r.body, { status: r.status, headers: out });\n} }\n";
+// Does the proxy forward Range and answer 206? The old Worker did not: every read then returned the whole file (a 3 GB download just to probe it).
+const rangeCache = {};
+async function proxyRange(url) {
+  let hst = ''; try { hst = new URL(url).host; } catch { } const key = proxyUrl() + '|' + hst; if (rangeCache[key] !== undefined) return rangeCache[key]; // per origin server: a server without Range must not mark the proxy as old
+  const c = new AbortController(), tm = setTimeout(() => c.abort(), 12000);
+  try { const r = await fetch(viaProxy(url), { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: c.signal }); try { c.abort(); } catch {} return (rangeCache[key] = { ok: r.status === 206, status: r.status }); }
+  catch (e) { return { ok: false, status: 0 }; } finally { clearTimeout(tm); }
+}
+function workerHelp() {
+  const box = el('div', { class: 'box', style: 'width:min(640px,92vw)' }, el('h3', { style: 'margin-top:0' }, 'Update your Cloudflare proxy'),
+    el('div', { class: 'mu', style: 'margin-bottom:8px' }, 'Your proxy is the older version: it ignores byte ranges, so video through it would mean downloading the whole file first. The new code fixes that (free, about 2 minutes):'),
+    el('ol', { style: 'padding-left:20px;line-height:1.4' },
+      el('li', {}, 'Open dash.cloudflare.com > Workers & Pages > your proxy Worker > ', el('b', {}, 'Edit code'), '.'),
+      el('li', {}, 'Select everything and delete it, then paste the new code (button below).'),
+      el('li', {}, 'Press ', el('b', {}, 'Deploy'), '. The Worker address stays the same.'),
+      el('li', {}, 'Back here: Settings > CORS proxy > ', el('b', {}, 'Test proxy'), '. It should say Range is supported.')));
+  const ta = el('textarea', { readonly: '', style: 'width:100%;height:150px;background:#0008;color:#ddd;border:1px solid #fff2;border-radius:8px;padding:8px;font:12px monospace' }); ta.value = WORKER_CODE;
+  box.append(ta, el('div', { class: 'btns', style: 'margin-top:8px' }, el('button', { class: 'pri', onclick: () => navigator.clipboard.writeText(WORKER_CODE).then(() => toast('Worker code copied'), () => { ta.select(); toast('Press Ctrl+C'); }) }, 'Copy Worker code'), el('button', { onclick: () => m.remove() }, 'Close')));
+  const m = el('div', { class: 'modal', style: 'z-index:400', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
+}
+async function testProxy(out) { // Settings button: checks the configured proxy against this site's own file
+  if (!proxyUrl()) { out.textContent = 'No proxy configured.'; return; }
+  out.textContent = 'Testing...'; for (const k in rangeCache) delete rangeCache[k];
+  const pr = await proxyRange(new URL('./element-browser.js', location.href).href);
+  out.textContent = pr.ok ? 'Works: the proxy supports Range requests (206).' : pr.status === 200 ? 'Old Worker: it ignores Range (answered 200). Video through it cannot stream. Update it.' : pr.status ? 'The proxy answered ' + pr.status + ' - check the proxy address / token.' : 'The proxy did not answer (blocked or wrong address).';
+  out.style.color = pr.ok ? '#6c6' : '#f77'; if (pr.status === 200) workerHelp();
+}
 // A proxied video link keeps the file extension in its path (.../video.mkv?url=...): the engine picks the container
 // from the extension, and with a bare '/?url=' the E-AC3/hybrid engine failed to start.
 const viaProxy = u => { const t = proxyUrl().replace('{url}', encodeURIComponent(u)); let ext = ''; try { ext = (new URL(u).pathname.match(/\.[A-Za-z0-9]{2,5}$/) || [''])[0]; } catch { } return ext ? t.replace(/\/\?/, '/video' + ext + '?') : t; };
@@ -798,7 +826,8 @@ function Settings(app) {
     el('div', { class: 'set' }, el('b', {}, 'CORS proxy (for phones / browsers without a CORS extension)'), el('br'),
       el('span', { class: 'mu' }, 'Used only when a server blocks direct access. Use {url} where the address goes. Videos still play directly. A proxy outside your country cannot reach servers that only allow local ISPs.'), el('br'),
       pxy, ' ', el('button', { onclick: () => { if (!pxy.value.trim()) return toast('Empty: still using the built-in proxy'); S.proxy = pxy.value.trim(); save('proxy'); cache.clear(); pxy.value = ''; toast('New proxy saved'); } }, 'Save'), ' ',
-      el('button', { onclick: () => { S.proxy = ''; save('proxy'); toast('Back to built-in proxy'); } }, 'Reset to built-in')),
+      el('button', { onclick: () => { S.proxy = ''; save('proxy'); toast('Back to built-in proxy'); } }, 'Reset to built-in'), el('br'),
+      el('button', { onclick: () => testProxy($('#pxst')) }, 'Test proxy'), ' ', el('button', { onclick: workerHelp }, 'New Worker code'), el('div', { class: 'mu', id: 'pxst', style: 'margin-top:4px' }, 'Checks that the proxy can stream video (Range requests).')),
     el('div', { class: 'set' }, el('b', {}, 'Servers'),
       S.sources.map((s, i) => el('div', { class: 'ep' }, el('div', { class: 'n' }, s.name + ' — ' + s.url), el('button', { onclick: () => { if (!S.dismissed.includes(s.url)) { S.dismissed.push(s.url); save('dismissed'); } S.sources.splice(i, 1); save('sources'); render(); } }, 'Remove'))),
       nm, ' ', ur, ' ', el('button', { onclick: () => { let u = ur.value.trim(); if (u && !/^[a-z]+:\/\//i.test(u)) u = 'http://' + u; if (!nm.value.trim() || !/^https?:\/\/[^/\s]+/i.test(u)) return toast('Enter a name and a server address'); S.dismissed = S.dismissed.filter(x => x !== u.replace(/\/?$/, '/')); save('dismissed'); S.sources.push({ name: nm.value.trim(), url: u.replace(/\/?$/, '/') }); save('sources'); render(); } }, 'Add'),
@@ -1203,7 +1232,9 @@ const Player = (() => {
     try { await (moviP = moviP || import(window.__MOVI_URL || MOVI_URL).catch(e => { moviP = null; throw e; })); } catch { return moviFail('could not be downloaded; check the internet connection'); }
     if (!st || S.engine !== 'movi') return;
     NV.pause(); NV.removeAttribute('src'); NV.load(); NV.style.display = 'none'; destroyAV(); V = NV; st.emb = null; refreshEmbedded();
-    const m = document.createElement('movi-player'); m.setAttribute('controls', ''); m.setAttribute('autoplay', ''); m.setAttribute('fallback', 'native'); m.setAttribute('src', (proxyUrl() && !(await directOk(url))) ? viaProxy(url) : playable(url));
+    const m = document.createElement('movi-player'); m.setAttribute('controls', ''); m.setAttribute('autoplay', ''); m.setAttribute('fallback', 'native'); let msrc = playable(url);
+    if (proxyUrl() && !(await directOk(url))) { const pr = await proxyRange(url); if (!pr.ok) return moviFail('your Cloudflare proxy is the old version and cannot stream video: Settings > CORS proxy > Test proxy'); msrc = viaProxy(url); }
+    m.setAttribute('src', msrc);
     m.addEventListener('error', () => { if (MV === m && !swapping) moviFail('error'); });
     m.addEventListener('ended', () => { if (MV === m) next(); });
     ['playing', 'timeupdate'].forEach(n => m.addEventListener(n, () => { if (MV === m && m.currentTime > 0.2) hideMsg(); }, { once: n === 'playing' }));
@@ -1255,10 +1286,14 @@ const Player = (() => {
     if (isAV()) { try { st.lastLog = (FR.contentWindow.__log || []).slice(-10); } catch { } }
     if (isAV() && !t.proxy && proxyUrl() && !t.probing) { // can the browser read the file directly? if not (CORS / mixed content) the proxy is the only way
       t.probing = true;
-      directOk(url).then(ok => {
-        t.probing = false; if (!st) return;
-        if (!ok || (S.proxyVideo && /fetch|network|cors|http|load|range|status|access|compatib/i.test(why))) { t.proxy = 1; toast('The server blocks direct reading. Using your proxy...'); st.attempts.push(ok ? 'retrying through the CORS proxy' : 'direct read blocked (CORS or mixed content): using the CORS proxy'); return begin('compat', viaProxy(url), at); }
-        failNext(why, url, at);
+      directOk(url).then(async ok => {
+        if (!st) return;
+        if (!ok || (S.proxyVideo && /fetch|network|cors|http|load|range|status|access|compatib/i.test(why))) {
+          const pr = await proxyRange(url); t.probing = false; if (!st) return;
+          if (!pr.ok) { st.attempts.push('your CORS proxy does not support Range requests (answered ' + (pr.status || 'nothing') + ' instead of 206): update the Cloudflare Worker (Settings > CORS proxy)'); return showFail('your Cloudflare proxy is the old version and cannot stream video', true); }
+          t.proxy = 1; toast('The server blocks direct reading. Using your proxy...'); st.attempts.push(ok ? 'retrying through the CORS proxy' : 'direct read blocked (CORS or mixed content): using the CORS proxy'); return begin('compat', viaProxy(url), at);
+        }
+        t.probing = false; failNext(why, url, at);
       });
       return;
     }
@@ -1272,10 +1307,10 @@ const Player = (() => {
     } else if (!t.compat && S.engine !== 'native') { t.compat = true; toast('Trying compatibility mode...'); return begin('compat', url, at); }
     showFail(why);
   }
-  function showFail(why) {
+  function showFail(why, proxyOld) {
     try { V.pause(); } catch {}
     try { const u = cur().url; gone(u).then(g => { if (g) libMissing(u); }); } catch {}
-    const b0 = el('button', { class: 'pri', onclick: () => usePlayer('movi') }, 'Play with Movi'), b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'External player'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
+    const b0 = proxyOld ? el('button', { class: 'pri', onclick: workerHelp }, 'Update proxy (2 min)') : el('button', { class: 'pri', onclick: () => usePlayer('movi') }, 'Play with Movi'), b = el('button', { class: 'pri', onclick: () => openExternal(cur().url, V.currentTime) }, 'External player'), b2 = el('button', { onclick: switchServer }, 'Try another server'), b3 = el('button', { onclick: () => Player.diag() }, 'Why?');
     msg(el('div', {}, "Can't play this file in the browser" + (why ? ' (' + String(why).slice(0, 90) + ')' : '') + '.', el('br'), b0, ' ', b, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
   function onerr(ev) {

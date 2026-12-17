@@ -24,18 +24,9 @@ Live site (after enabling GitHub Pages): https://shohanurshihab.github.io/FTP-Fl
 ## CORS
 Browsers block reading another site's directory listing unless the server sends CORS headers.
 - Desktop: install a "CORS" browser extension and turn it on.
-- Anywhere: set a **CORS proxy** in Settings. Example Cloudflare Worker (free):
-
-```js
-export default { async fetch(req) {
-  const u = new URL(req.url).searchParams.get('url');
-  const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  const h = new Headers(r.headers); h.set('Access-Control-Allow-Origin', '*');
-  return new Response(r.body, { status: r.status, headers: h });
-} }
-```
+- Anywhere: set a **CORS proxy** in Settings. Use the Cloudflare Worker in `docs/cloudflare-worker.js` (free; the same code is in Settings > CORS proxy > *New Worker code*). The first, shorter Worker that used to be listed here ignores byte ranges and cannot stream video.
 Then use `https://YOUR-WORKER.workers.dev/?url={url}` as the proxy. A proxy outside Bangladesh cannot reach servers that only allow local ISPs.
-Video files play directly and never need the proxy. MKV/HEVC/AC3 may not play in a browser; use "VLC link".
+Video files normally play directly; the proxy is used for video only when the browser cannot read the server (no CORS), and then it must support Range. MKV/HEVC/AC3 may not play in a browser; use "VLC link".
 
 ## Run on your PC (works when servers only allow your local ISP, and gives phones a link)
 1. Download all the files of this repo into one folder (there are no subfolders).
@@ -48,19 +39,8 @@ The proxy is set automatically; no extension needed.
 - **Compatible** ([avbridge](https://github.com/keishi/avbridge), MIT, in the repo root (`element-browser.js`, `libav-*.mjs/.wasm`, `compat.html`)): plays MKV, AVI, WMV, FLV, TS, HEVC, AC3/E-AC3/DTS and more, with audio-track switching (English is picked by default). It starts first for MKV/AVI/etc. and automatically takes over when the normal player fails or plays silently. Change it in Player > Tools > Engine.
 - It reads the video with range requests, so the server must allow cross-origin access (your CORS extension, or the local `proxy.py`). If everything fails use **Tools > Open in app** (VLC, Infuse, MX Player, .m3u playlist or copy link).
 
-## Updated Cloudflare Worker (supports video Range requests)
-```js
-export default { async fetch(req) {
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': '*' };
-  if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
-  const u = new URL(req.url).searchParams.get('url');
-  if (!u) return new Response('CORS proxy ready. Use ?url=https://...', { headers: cors });
-  const h = { 'User-Agent': 'Mozilla/5.0' }; const rg = req.headers.get('Range'); if (rg) h.Range = rg;
-  const r = await fetch(u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: h });
-  const out = new Headers(r.headers); for (const k in cors) out.set(k, cors[k]);
-  return new Response(r.body, { status: r.status, headers: out });
-} }
-```
+## Cloudflare Worker (supports video Range requests)
+Code: `docs/cloudflare-worker.js`. Check it in Settings > CORS proxy > **Test proxy** (must say Range is supported). Without Range support the compatibility engine and Movi cannot stream through the proxy (it would download the whole file first).
 - Remote config: `config.json` (proxy + `{token}`, TMDB key, servers, home rows), see HANDOFF.md
 - Season navigation: breadcrumb, prev/next season, season chips
 - More video pixel formats (10-bit, 4:4:4) and stronger audio pre-buffering in compatibility mode
