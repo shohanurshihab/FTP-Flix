@@ -358,12 +358,15 @@ function workerHelp() {
   box.append(ta, el('div', { class: 'btns', style: 'margin-top:8px' }, el('button', { class: 'pri', onclick: () => navigator.clipboard.writeText(WORKER_CODE).then(() => toast('Worker code copied'), () => { ta.select(); toast('Press Ctrl+C'); }) }, 'Copy Worker code'), el('button', { onclick: () => m.remove() }, 'Close')));
   const m = el('div', { class: 'modal', style: 'z-index:400', onclick: e => e.target === m && m.remove() }, box); document.body.append(m);
 }
-async function testProxy(out) { // Settings button: checks the configured proxy against this site's own file
+async function testProxy(out) { // Settings button: checks the configured proxy with a real video of yours (compressed text files ignore Range on many servers)
   if (!proxyUrl()) { out.textContent = 'No proxy configured.'; return; }
-  out.textContent = 'Testing...'; for (const k in rangeCache) delete rangeCache[k];
-  const pr = await proxyRange(new URL('./element-browser.js', location.href).href);
-  out.textContent = pr.ok ? 'Works: the proxy supports Range requests (206).' : pr.status === 200 ? 'Old Worker: it ignores Range (answered 200). Video through it cannot stream. Update it.' : pr.status ? 'The proxy answered ' + pr.status + ' - check the proxy address / token.' : 'The proxy did not answer (blocked or wrong address).';
-  out.style.color = pr.ok ? '#6c6' : '#f77'; if (pr.status === 200) workerHelp();
+  const vid = (Object.values(S.recent || {}).map(r => r && r.ep).find(u => /^https?:/i.test(u || '') && /\.(mkv|mp4|avi|ts|m4v|webm)(\?|$)/i.test(u))) || Object.keys(S.prog || {}).find(u => /^https?:/i.test(u) && /\.(mkv|mp4|avi|ts|m4v|webm)(\?|$)/i.test(u));
+  const target = vid || new URL('./libav-6.8.8.0-avbridge.wasm.wasm', location.href).href;
+  out.style.color = ''; out.textContent = 'Testing with ' + (vid ? 'a video you watched...' : 'a site file (play any video first for a better test)...');
+  for (const k in rangeCache) delete rangeCache[k];
+  const pr = await proxyRange(target);
+  out.textContent = pr.ok ? 'Works: the proxy supports Range requests (206).' : pr.status === 200 ? (vid ? 'Old Worker: it ignores Range (answered 200 for a real video). Update it.' : 'Answered 200. Inconclusive without a video (some hosts ignore Range on this file). Play any video once, then test again.') : pr.status ? 'The proxy answered ' + pr.status + ' - check the proxy address / token.' : 'The proxy did not answer (blocked or wrong address).';
+  out.style.color = pr.ok ? '#6c6' : '#f77'; if (pr.status === 200 && vid) workerHelp();
 }
 // A proxied video link keeps the file extension in its path (.../video.mkv?url=...): the engine picks the container
 // from the extension, and with a bare '/?url=' the E-AC3/hybrid engine failed to start.
