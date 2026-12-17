@@ -98,3 +98,10 @@ Each entry: symptom -> cause -> fix. Use it to recognise a regression quickly.
 
 ## Movi engine (beta, added 2026-12-16)
 `begin('movi', ...)` mounts a `<movi-player controls>` inside `#pl` (class `movi` hides our bottom bar; `Leave Movi` button in the top bar). `MV` holds the element; `saveProg` reads `MV || V`. Guards: `checkSilent`, the audio auto-switch and the multi-audio MP4 switch ignore Movi mode. Never auto-selected (`pickEngine` returns movi only if `S.engine==='movi'`). 25 s watchdog and the `error` event call `leaveMovi()`. Test hook: `window.__MOVI_URL` overrides the CDN URL (module must be served with CORS and a JS MIME type). Not integrated with our subtitle/audio menus: Movi uses its own.
+
+## Reading servers that send no CORS headers (added 2026-12-17)
+Symptom (user, Chrome, no CORS extension): compatibility mode and Movi cannot read the file; E-AC3/10-bit files end in the normal player with no sound or no picture.
+- `directOk(url)` does a 1-byte Range fetch. If it fails and a proxy is configured, `fail()` retries compat through the Cloudflare proxy even when 'stream video through proxy' is off (that setting now only adds the retry on other fetch errors). Movi does the same before setting its `src`.
+- `viaProxy(url)` builds the proxied link as `.../video.<ext>?url=...`. Reason: with a bare `/?url=...` the engine could not tell the container and the hybrid (E-AC3) engine failed to start ('hybrid failed (undefined)'). The proxy ignores the path. `playable()` (mixed content) uses it too.
+- The diagnostics report has an 'Attempts' section listing what failed before (compat error, proxy retry, normal player) plus the last engine log lines.
+- Test: `range-server.js` copy without Access-Control-Allow-Origin (port 8105) + a proxy that adds CORS (8106); E-AC3 and 10-bit files then play in the hybrid engine (and in Movi).

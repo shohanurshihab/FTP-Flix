@@ -333,7 +333,14 @@ function toMovie(e) { const p = Names.parse(e.name, e.isDir); return { t: p.t, y
 // an https page may not load http:// servers (mixed content): those go through the proxy, which is https
 const mixed = u => location.protocol === 'https:' && /^http:/i.test(u);
 const directHosts = new Set(); // http servers that answered directly (browser set to allow insecure content for this site)
-const playable = u => mixed(u) && !directHosts.has(new URL(u).host) && proxyUrl() ? proxyUrl().replace('{url}', encodeURIComponent(u)) : u;
+async function directOk(url) { // true if a cross-origin read of the file works from this page
+  const c = new AbortController(), tm = setTimeout(() => c.abort(), 8000);
+  try { const r = await fetch(url, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: c.signal }); try { c.abort(); } catch {} return r.status < 500; } catch { return false; } finally { clearTimeout(tm); }
+}
+// A proxied video link keeps the file extension in its path (.../video.mkv?url=...): the engine picks the container
+// from the extension, and with a bare '/?url=' the E-AC3/hybrid engine failed to start.
+const viaProxy = u => { const t = proxyUrl().replace('{url}', encodeURIComponent(u)); let ext = ''; try { ext = (new URL(u).pathname.match(/\.[A-Za-z0-9]{2,5}$/) || [''])[0]; } catch { } return ext ? t.replace(/\/\?/, '/video' + ext + '?') : t; };
+const playable = u => mixed(u) && !directHosts.has(new URL(u).host) && proxyUrl() ? viaProxy(u) : u;
 async function xfetch(url) {
   try { const r = await fetch(url); if (mixed(url)) directHosts.add(new URL(url).host); return r; }
   catch (e) {
@@ -1179,6 +1186,7 @@ const Player = (() => {
   }
   function moviFail(why) { // Movi stays selected; offer the way out instead of silently switching
     const at = (MV && MV.currentTime) || 0; destroyMV(); if (!st) return;
+    (st.attempts = st.attempts || []).push('Movi: ' + why);
     const b1 = el('button', { class: 'pri', onclick: () => usePlayer('auto') }, 'Use our player'), b2 = el('button', { class: 'pri', onclick: () => openExternal(cur().url, at) }, 'External player'), b3 = el('button', { onclick: () => begin('movi', cur().url, at) }, 'Retry Movi');
     msg(el('div', {}, 'Movi could not play this file' + (why ? ' (' + why + ')' : '') + '.', el('br'), b1, ' ', b2, ' ', b3)); clearTimeout(msg.t); $('#pMsg').style.display = 'block';
   }
@@ -1195,9 +1203,10 @@ const Player = (() => {
     try { await (moviP = moviP || import(window.__MOVI_URL || MOVI_URL).catch(e => { moviP = null; throw e; })); } catch { return moviFail('could not be downloaded; check the internet connection'); }
     if (!st || S.engine !== 'movi') return;
     NV.pause(); NV.removeAttribute('src'); NV.load(); NV.style.display = 'none'; destroyAV(); V = NV; st.emb = null; refreshEmbedded();
-    const m = document.createElement('movi-player'); m.setAttribute('controls', ''); m.setAttribute('autoplay', ''); m.setAttribute('fallback', 'native'); m.setAttribute('src', playable(url));
+    const m = document.createElement('movi-player'); m.setAttribute('controls', ''); m.setAttribute('autoplay', ''); m.setAttribute('fallback', 'native'); m.setAttribute('src', (proxyUrl() && !(await directOk(url))) ? viaProxy(url) : playable(url));
     m.addEventListener('error', () => { if (MV === m && !swapping) moviFail('error'); });
     m.addEventListener('ended', () => { if (MV === m) next(); });
+    ['playing', 'timeupdate'].forEach(n => m.addEventListener(n, () => { if (MV === m && m.currentTime > 0.2) hideMsg(); }, { once: n === 'playing' }));
     m.addEventListener('loadedmetadata', () => { hideMsg(); if (at > 1) { try { m.currentTime = at; } catch {} if (st && st.resumed) msg('Resumed at ' + fmtTime(at)); } }, { once: true });
     NV.before(m); MV = m; P.classList.add('movi');
     moviT = setTimeout(() => { if (MV === m && !(m.currentTime > 0.3)) moviFail('did not start'); }, 25000); // it can stall silently on some codecs
@@ -1240,10 +1249,25 @@ const Player = (() => {
     try { await V.play(); } catch {}
   }
   function fail(why) {
-    if (!st) return;
+    if (!st || st.tries.probing) return; // a second error event while the direct-read check is running
     const t = st.tries, url = cur().url, at = V.currentTime || 0; st.resumed = false;
+    (st.attempts = st.attempts || []).push((isAV() ? 'Compatibility' : 'Normal') + ' player: ' + String(why).slice(0, 160) + ' (at ' + fmtTime(at) + ')');
+    if (isAV()) { try { st.lastLog = (FR.contentWindow.__log || []).slice(-10); } catch { } }
+    if (isAV() && !t.proxy && proxyUrl() && !t.probing) { // can the browser read the file directly? if not (CORS / mixed content) the proxy is the only way
+      t.probing = true;
+      directOk(url).then(ok => {
+        t.probing = false; if (!st) return;
+        if (!ok || (S.proxyVideo && /fetch|network|cors|http|load|range|status|access|compatib/i.test(why))) { t.proxy = 1; toast('The server blocks direct reading. Using your proxy...'); st.attempts.push(ok ? 'retrying through the CORS proxy' : 'direct read blocked (CORS or mixed content): using the CORS proxy'); return begin('compat', viaProxy(url), at); }
+        failNext(why, url, at);
+      });
+      return;
+    }
+    failNext(why, url, at);
+  }
+  function failNext(why, url, at) {
+    const t = st.tries;
     if (isAV()) {
-      if (!t.proxy && S.proxyVideo && proxyUrl() && /fetch|network|cors|http|load|range|status|access/i.test(why)) { t.proxy = true; return begin('compat', proxyUrl().replace('{url}', encodeURIComponent(url)), at); }
+      if (t.proxy === 1) st.attempts.push('(that attempt was already through the CORS proxy)');
       if (!t.native && S.engine !== 'compat') { t.native = true; toast('Trying the normal player...'); return begin('native', url, at); }
     } else if (!t.compat && S.engine !== 'native') { t.compat = true; toast('Trying compatibility mode...'); return begin('compat', url, at); }
     showFail(why);
@@ -1326,6 +1350,7 @@ const Player = (() => {
     if (embK >= 0 && !embCues().length && V.currentTime > 20) { sok = false; sl.push('The selected embedded track has no lines yet. Embedded lines are read while the video plays; if it stays empty the track may be image-based or empty.'); }
     const sv = subSel.value; sl.push('Showing: ' + (sv === '' ? 'nothing (subtitles off)' : subSel.selectedOptions[0].textContent));
     sec('Subtitles', sok, sl);
+    if (st.attempts && st.attempts.length) sec('Attempts (what failed before this)', false, [...st.attempts, ...((st.lastLog || []).map(x => '  engine: ' + x))]);
     const nav = navigator, dev = ['Device: ' + (nav.userAgentData && nav.userAgentData.platform ? nav.userAgentData.platform + ' / ' : '') + nav.userAgent.slice(0, 160), 'CPU threads: ' + (nav.hardwareConcurrency || '?') + ', memory hint: ' + (nav.deviceMemory ? '>=' + nav.deviceMemory + ' GB' : '?') + ', screen ' + screen.width + 'x' + screen.height + ' @' + (devicePixelRatio || 1) + 'x', 'WebCodecs: ' + ('VideoDecoder' in window ? 'yes' : 'no') + ', MSE: ' + (('MediaSource' in window || 'ManagedMediaSource' in window) ? 'yes' : 'no') + ', connection: ' + ((nav.connection && (nav.connection.effectiveType + ' ' + (nav.connection.downlink || '?') + ' Mbps')) || '?')];
     try { const q = V.getVideoPlaybackQuality && V.getVideoPlaybackQuality(); if (q) dev.push('Frames: ' + q.totalVideoFrames + ' shown, ' + q.droppedVideoFrames + ' dropped'); } catch { }
     head.push(...dev);
